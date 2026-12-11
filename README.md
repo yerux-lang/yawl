@@ -1,5 +1,7 @@
 # Yawl
 
+**Documentation:** <https://yerux-lang.github.io/yawl/>
+
 Yawl is a typed HTTP router over `std.http.server`. It builds its route table once and shares it with workers.
 
 ## Installation
