@@ -1,0 +1,90 @@
+// Common needs of an API: one error shape, a custom 404 and 405, request ids, versions, downloads,
+// line-delimited JSON and signed cookies.
+import yawl
+import std.json
+
+pub struct Site { key: String }
+
+// every error answer leaves in the same shape; the others pass through
+fn shaped(site: view Site, req: view yawl.Request, answer: yawl.Response) -> yawl.Response {
+  if answer.status < 400 { return move answer }
+  var body = json.record()
+  body.put_int("status", answer.status)
+  body.put_str("error", answer.body)
+  body.put_str("request", req.request_id())
+  var out = yawl.status(answer.status, yawl.json_response(body.value()))
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.to_lower().eq("allow") { yawl.header(out, "Allow", answer.headers.at(i).1) }
+  }
+  return move out
+}
+
+fn missing(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Err(yawl.reject(404, "no page at {req.path}"))
+}
+
+fn wrong_method(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Err(yawl.reject(405, "{req.method} is not allowed here"))
+}
+
+fn version_one(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("v1 {req.matched_path()}"))
+}
+
+fn version_two(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let tags = req.query_all("tag")
+  return Ok(yawl.text("v2 {tags.len()}"))
+}
+
+fn echo(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text(req.method.clone()))
+}
+
+fn report(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.attachment("report.csv", "text/csv", "id,total\n1,10\n"))
+}
+
+fn import_lines(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let values = req.json_lines()?
+  return Ok(yawl.json_lines(values))
+}
+
+fn moved(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.permanent_redirect("/v2/items"))
+}
+
+fn sign_in(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var answer = yawl.no_content()
+  if !yawl.set_signed_cookie(answer, "user", req.param("name")?, site.key) {
+    return Err(yawl.reject(400, "that name cannot be kept in a cookie"))
+  }
+  return Ok(move answer)
+}
+
+fn me(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  match req.signed_cookie("user", site.key) {
+    Some(user) => { return Ok(yawl.text(user)) }
+    None => { return Err(yawl.reject(401, "not signed in")) }
+  }
+}
+
+pub fn application(key: view String) -> yawl.App<Site> {
+  var one = yawl.router < Site > ()
+  one.get("/items", version_one)
+  var two = yawl.router < Site > ()
+  two.get("/items", version_two)
+  var routes = yawl.router < Site > ()
+  routes.nest("/v1", move one)
+  routes.nest("/v2", move two)
+  routes.any("/echo", echo)
+  routes.get("/report", report)
+  routes.post("/import", import_lines)
+  routes.get("/items", moved)
+  routes.post("/session/:name", sign_in)
+  routes.get("/me", me)
+  routes.fallback(missing)
+  routes.method_not_allowed_fallback(wrong_method)
+  routes.layer(yawl.Layer<Site>.MapResponse(shaped))
+  routes.layer(yawl.Layer<Site>.RequestId)
+  return yawl.app(Site { key: key.clone() }, move routes)
+}

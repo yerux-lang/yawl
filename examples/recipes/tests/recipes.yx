@@ -1,0 +1,77 @@
+import recipes
+import yawl
+import yawl.testing
+import std.json
+import std.text
+
+fn client() -> testing.Client<recipes.Site> {
+  return testing.client(recipes.application("a-key-for-the-tests-only"))
+}
+
+fn sent(id: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push("X-Request-Id: {id}")
+  return move out
+}
+
+test "errors share one shape and carry the request id" {
+  let api = client()
+  let lost = api.send("GET", "/nowhere", sent("abc-1"), "")
+  assert(lost.status == 404)
+  assert(testing.header(lost, "X-Request-Id").eq("abc-1"))
+  let body = json.parse(lost.body).unwrap()
+  assert(json.get(body, "request").is_some())
+  assert(text.contains(lost.body, "no page at /nowhere"))
+  let fresh = api.send("GET", "/nowhere", sent("not a token!"), "")
+  assert(testing.header(fresh, "X-Request-Id").len() == 32)
+}
+
+test "a known path with another method answers 405 with Allow" {
+  let api = client()
+  let refused = api.delete("/report")
+  assert(refused.status == 405)
+  assert(text.contains(testing.header(refused, "Allow"), "GET"))
+  assert(text.contains(refused.body, "DELETE is not allowed here"))
+  assert(api.delete("/echo").body.eq("DELETE"))
+}
+
+test "versions, redirects and downloads" {
+  let api = client()
+  assert(api.get("/v1/items").body.eq("v1 /v1/items"))
+  assert(api.get("/v2/items?tag=a&tag=b").body.eq("v2 2"))
+  let moved = api.get("/items")
+  assert(moved.status == 308)
+  assert(testing.header(moved, "Location").eq("/v2/items"))
+  let file = api.get("/report")
+  assert(testing.header(file, "Content-Disposition").eq("attachment; filename=\"report.csv\""))
+  let hostile = yawl.attachment("../a\"b", "", "x")
+  assert(testing.header(hostile, "Content-Disposition").eq("attachment; filename=\".._a_b\""))
+}
+
+test "line-delimited JSON goes in and out" {
+  let api = client()
+  var headers = List<String>.new()
+  headers.push(String.from("Content-Type: application/x-ndjson"))
+  var one = json.record()
+  one.put_int("n", 1)
+  let line = one.to_json()
+  let good = api.send("POST", "/import", headers, "{line}\n\n{line}\n")
+  assert(good.body.eq("{line}\n{line}\n"))
+  let bad = api.send("POST", "/import", headers, "{line}\nnope\n")
+  assert(bad.status == 400)
+  assert(text.contains(bad.body, "line 2"))
+}
+
+test "a signed cookie is accepted back and an altered one is not" {
+  let api = client()
+  let signed = api.send("POST", "/session/ada", List<String>.new(), "")
+  assert(signed.status == 204)
+  let cookie = testing.header(signed, "Set-Cookie")
+  let pair = cookie.slice(0, cookie.find(";"))
+  var good = List<String>.new()
+  good.push("Cookie: {pair}")
+  assert(api.send("GET", "/me", good, "").body.eq("ada"))
+  var altered = List<String>.new()
+  altered.push("Cookie: {pair}x")
+  assert(api.send("GET", "/me", altered, "").status == 401)
+}

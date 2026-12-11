@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- Routing: `Router.any`, `Router.method_not_allowed_fallback`.
+- Responses: `no_content`, `created`, `temporary_redirect`, `permanent_redirect`, `attachment`, `json_lines`.
+- Requests: `matched_path`, `query_all`, `json_lines`, `signed_cookie` (with `set_signed_cookie`), `request_id`.
+- Layers: `RequestId`, `MapResponse`.
+- New example `recipes` (error shape, 404/405, versions, downloads, NDJSON, signed cookies) with tests.
+- README: coverage table against Axum.
+
 ## 0.2.0
 
 - Typed JSON bodies (`req.json_fields`) for `derive FromForm`, `req.query_int`, `yawl.reject_json`.

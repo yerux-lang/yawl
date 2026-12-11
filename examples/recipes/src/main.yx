@@ -1,0 +1,9 @@
+import recipes
+import yawl.testing
+
+fn main() {
+  let client = testing.client(recipes.application("a-key-for-the-demo-only"))
+  print(client.get("/v1/items").body)
+  print(client.get("/v2/items?tag=a&tag=b").body)
+  print(client.get("/nowhere").status)
+}

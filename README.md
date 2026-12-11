@@ -50,6 +50,11 @@ fn main() {
 | `ServeDir` | `r.serve_dir("/assets", "assets")` |
 | `oneshot` in tests | `import yawl.testing`, `testing.client(app)` |
 
+Added in 0.3.0: `any`, `method_not_allowed_fallback`, `no_content`, `created`, `temporary_redirect`,
+`permanent_redirect`, `attachment`, `json_lines` (also `req.json_lines()`), `req.matched_path()`,
+`req.query_all(name)`, `yawl.set_signed_cookie` / `req.signed_cookie`, and the layers `RequestId`
+(`req.request_id()`) and `MapResponse(f)`. The [recipes example](examples/recipes/) uses all of them.
+
 As in Axum, a layer wraps what was added before it, and the one added last runs first.
 
 ## Typed extractors
@@ -114,8 +119,25 @@ routes.doc(yawl.operation("Add a book").tag("books").field("title", "string").fi
    typed extractors, a protected group and its OpenAPI document.
 4. In [auth](examples/auth/), run `yerux run` to issue a JWT, access a protected route and read two server-sent events.
    Follow that README to start the API on loopback. [Site](examples/site/) covers browser forms and static assets.
+5. In [recipes](examples/recipes/), run `yerux test src tests`: one error shape, 404 and 405, versioned groups,
+   downloads, line-delimited JSON and signed cookies.
 
 Run `bash check.sh` at the package root to test the library and run the examples.
+
+## Coverage against Axum
+
+Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the Axum examples.
+
+| Area | Covered | Pending or not possible yet |
+|---|---|---|
+| Routing | methods, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir | `HEAD`/`OPTIONS` helpers, mounting another service, typed paths, trailing-slash redirect |
+| Extractors | path, query (typed and repeated), form, multipart, JSON (flat typed or tree), NDJSON, headers, cookies (plain, signed), bearer, matched path, request id | automatic injection by handler signature (no reflection), nested typed JSON, private (encrypted) cookies, connection address, raw byte streams |
+| Responses | text, HTML, JSON, NDJSON, status, headers, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
+| Middleware | `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit, gzip, set header, bearer, request id | cancelling a late handler, catch-panic, request decompression, metrics |
+| State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`), per-extractor custom rejections |
+| Serving | threads, graceful shutdown, in-process test client | TLS, HTTP/2, Unix sockets, WebSockets |
+| Examples | hello, todos, REST API, JWT auth, forms and static site, recipes | database, templates, reverse proxy, OAuth, multipart upload to disk, Prometheus |
+| Docs | this reference | per-topic guides, benchmarks |
 
 ## Streaming and shutdown
 

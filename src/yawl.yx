@@ -11,6 +11,7 @@
 //   }
 //
 // The router is built once and shared by the workers: handlers and middleware are `shared fn` values.
+import std.crypto
 import std.http.server
 import std.json
 import std.net
@@ -40,6 +41,59 @@ pub fn redirect(location: view String) -> Response {
   var answer = server.empty(303)
   server.add_header(answer, "Location", location)
   return move answer
+}
+
+pub fn no_content() -> Response { return server.empty(204) }
+
+/// 201 with the address of what was made.
+pub fn created(location: view String, value: view json.Value) -> Response {
+  var answer = server.json(201, json.to_string(value))
+  server.add_header(answer, "Location", location)
+  return move answer
+}
+
+fn redirect_with(code: Int, location: view String) -> Response {
+  var answer = server.empty(code)
+  server.add_header(answer, "Location", location)
+  return move answer
+}
+
+/// 307: the method and the body are sent again to `location`.
+pub fn temporary_redirect(location: view String) -> Response { return redirect_with(307, location) }
+
+/// 308: as `temporary_redirect`, and the browser may remember it.
+pub fn permanent_redirect(location: view String) -> Response { return redirect_with(308, location) }
+
+/// A download. Quotes, slashes and control characters of `filename` become `_`.
+pub fn attachment(filename: view String, content_type: view String, body: view String) -> Response {
+  var name = String.new()
+  for i in 0..filename.len() {
+    let part = filename.slice(i, i + 1)
+    if filename.byte(i) < 32 || filename.byte(i) == 127 || part.eq("\"") || part.eq("\\") || part.eq("/") {
+      name.push_str("_")
+    } else {
+      name.push_str(part)
+    }
+  }
+  var answer = server.response(200, "application/octet-stream", body)
+  if !content_type.is_empty() { answer.headers.set(0, (String.from("Content-Type"), content_type.clone())) }
+  server.add_header(answer, "Content-Disposition", "attachment; filename=\"{name}\"")
+  return move answer
+}
+
+/// One JSON value per line (`application/x-ndjson`), buffered.
+pub fn json_lines(values: view List<json.Value>) -> Response {
+  var body = String.new()
+  for i in 0..values.len() {
+    body.push_str(json.to_string(values.at(i)))
+    body.push_str("\n")
+  }
+  return server.response(200, "application/x-ndjson", body)
+}
+
+/// A signed `HttpOnly` cookie; false when the name, the value or the key cannot be used.
+pub fn set_signed_cookie(answer: mut Response, name: view String, value: view String, key: view String) -> Bool {
+  return server.set_signed_session_cookie(answer, name, value, key)
 }
 
 /// A type that can be the answer of a request.
@@ -143,6 +197,48 @@ impl Request {
       None => {}
     }
     return None
+  }
+
+  /// The pattern of the route that matched, "" in a fallback.
+  fn matched_path(view self) -> String { return self.matched.clone() }
+
+  /// Every value of `name` in the query: `?tag=a&tag=b`.
+  fn query_all(view self, name: view String) -> List<String> {
+    var out = List<String>.new()
+    for i in 0..self.query.len() {
+      if self.query.at(i).0.eq(name) { out.push(self.query.at(i).1.clone()) }
+    }
+    return move out
+  }
+
+  /// The value of a cookie written by `set_signed_cookie`; None when absent or altered.
+  fn signed_cookie(view self, name: view String, key: view String) -> Option<String> {
+    let raw = self.raw()
+    return server.signed_session_cookie(raw, name, key)
+  }
+
+  /// The id the `RequestId` layer gave to this request, "" without the layer.
+  fn request_id(view self) -> String {
+    if !self.extensions.contains("request_id") { return String.new() }
+    return self.extensions.vals.at(self.extensions.find("request_id")).clone()
+  }
+
+  /// A body with one JSON value per line: 415 without the content type, 400 on the first bad line.
+  fn json_lines(view self) -> Result<List<json.Value>, Rejection> {
+    if !self.content_type().starts_with("application/x-ndjson") {
+      return Err(reject(415, "Expected request with `Content-Type: application/x-ndjson`"))
+    }
+    var out = List<json.Value>.new()
+    let lines = self.body.split("\n")
+    for i in 0..lines.len() {
+      let line = String.from(lines.at(i).trim())
+      if line.is_empty() { continue }
+      match json.parse(line) {
+        Ok(value) => { out.push(move value) }
+        Err(problem) => { return Err(reject(400, "line {i + 1}: {problem}")) }
+      }
+    }
+    return Ok(move out)
   }
 
   /// The token of `Authorization: Bearer ..`; 401 without one.
@@ -327,6 +423,8 @@ pub enum Target<S> {
   /// the files of a directory, under the `*file` segment of the route
   Dir(String),
   Stream(shared fn(view S, view Request, mut server.Stream)),
+  /// the handler of another entry: how `any` answers several methods with one function
+  Alias(Int),
 }
 
 /// Which origins a browser may call from.
@@ -404,6 +502,11 @@ pub enum Layer<S> {
   SetHeader(String, String),
   /// 401 without a bearer token the function accepts; what it returns is `req.subject()`
   Bearer(shared fn(view S, view String) -> Option<String>),
+  /// gives each request an id (the `X-Request-Id` it brought when that is a short token), readable with
+  /// `req.request_id()` and sent back in the answer
+  RequestId,
+  /// changes every answer, errors included
+  MapResponse(shared fn(view S, view Request, Response) -> Response),
   /// runs around the handler: `next.run(state, req)` goes on
   FromFn(shared fn(view S, mut Request, view Next<S>) -> Response),
 }
@@ -417,6 +520,9 @@ pub struct Router<S> {
   outer: List<Int>,
   fallbacks: List<shared fn(view S, mut Request) -> Result<Response,
   Rejection>>,
+  /// what answers a known path asked with a method it does not have
+  refusals: List<shared fn(view S, mut Request) -> Result<Response,
+  Rejection>>,
 }
 
 pub fn router<S>() -> Router<S> {
@@ -425,6 +531,7 @@ pub fn router<S>() -> Router<S> {
     layers: List<Layer<S>>.new(),
     outer: List<Int>.new(),
     fallbacks: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>.new(),
+    refusals: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>.new(),
   }
 }
 
@@ -467,6 +574,21 @@ impl < S > Router<S> {
 
   fn delete(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
     self.route("DELETE", pattern, move handler)
+  }
+
+  /// One handler for GET, POST, PUT, PATCH and DELETE; `req.method` says which it was.
+  fn any(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
+    self.route("GET", pattern, move handler)
+    let first = self.entries.len() - 1
+    self.add("POST", pattern, Target<S>.Alias(first))
+    self.add("PUT", pattern, Target<S>.Alias(first))
+    self.add("PATCH", pattern, Target<S>.Alias(first))
+    self.add("DELETE", pattern, Target<S>.Alias(first))
+  }
+
+  /// What answers a path that exists, asked with another method (405 and empty without one). `Allow` is added.
+  fn method_not_allowed_fallback(mut self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
+    self.refusals.push(move handler)
   }
 
   /// Describes the route added last, for the OpenAPI document.
@@ -523,8 +645,13 @@ impl < S > Router<S> {
       let layer = other.layers.remove(0)
       self.layers.push(move layer)
     }
+    let first = self.entries.len()
     while other.entries.len() > 0 {
       var entry = other.entries.remove(0)
+      match entry.target {
+        Alias(at) => { entry.target = Target<S>.Alias(at + first) }
+        _ => {}
+      }
       let pattern = joined(under, entry.pattern)
       entry.pattern = move pattern
       for i in 0..entry.layers.len() { entry.layers.set(i, entry.layers.at(i) + offset) }
@@ -533,6 +660,10 @@ impl < S > Router<S> {
     while other.fallbacks.len() > 0 {
       let handler = other.fallbacks.remove(0)
       self.fallbacks.push(move handler)
+    }
+    while other.refusals.len() > 0 {
+      let handler = other.refusals.remove(0)
+      self.refusals.push(move handler)
     }
   }
 
@@ -575,6 +706,10 @@ fn copy_headers(headers: view List < (String, String) >) -> List < (String, Stri
 
 // the end of the chain: the handler of the route, or the fallback
 fn arrive<S>(table: view Router<S>, state: view S, req: mut Request, entry: Int) -> Response {
+  if entry == -2 {
+    if table.refusals.len() == 0 { return server.empty(405) }
+    return answered(table.refusals.at(0)(state, req))
+  }
   if entry < 0 {
     if table.fallbacks.len() == 0 { return server.empty(404) }
     return answered(table.fallbacks.at(0)(state, req))
@@ -582,6 +717,12 @@ fn arrive<S>(table: view Router<S>, state: view S, req: mut Request, entry: Int)
   match table.entries.at(entry).target {
     Spec(title, version) => { return json_response(openapi(table, title, version)) }
     Call(handler) => { return answered(handler(state, req)) }
+    Alias(at) => {
+      match table.entries.at(at).target {
+        Call(handler) => { return answered(handler(state, req)) }
+        _ => { return server.empty(404) }
+      }
+    }
     Stream(_) => { return server.empty(405) }
     Dir(folder) => {
       let file = match lookup(req.params, "file") { Some(value) => { move value } None => { String.new() } }
@@ -652,8 +793,34 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
         }
       }
     }
+    RequestId => {
+      var id = req.header("x-request-id").unwrap_or(String.new())
+      if !usable_id(id) {
+        match crypto.random_hex(16) {
+          Ok(fresh) => { id = move fresh }
+          Err(_) => { return server.empty(500) }
+        }
+      }
+      req.extensions.insert(String.from("request_id"), id.clone())
+      var answer = step(table, state, req, rest)
+      server.add_header(answer, "X-Request-Id", id)
+      return move answer
+    }
+    MapResponse(change) => {
+      let answer = step(table, state, req, rest)
+      return change(state, req, move answer)
+    }
     FromFn(around) => { return around(state, req, rest) }
   }
+}
+
+fn usable_id(id: view String) -> Bool {
+  if id.is_empty() || id.len() > 64 { return false }
+  for i in 0..id.len() {
+    let b = id.byte(i)
+    if !(b == 45 || b == 95 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) { return false }
+  }
+  return true
 }
 
 fn allowed_origin(rules: view CorsRules, req: view Request) -> String {
@@ -1017,7 +1184,7 @@ impl < S > server.Handler for App<S> {
       }
       NotFound => { return self.run(req, -1) }
       MethodNotAllowed(methods) => {
-        var answer = server.empty(405)
+        var answer = self.run(req, -2)
         server.add_header(answer, "Allow", methods)
         return move answer
       }
