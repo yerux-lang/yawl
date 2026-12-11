@@ -2,7 +2,7 @@
 # Test the library and run the local examples without starting listeners.
 set -euo pipefail
 cd "$(dirname "$0")"
-yerux fmt --check src examples tests bench/src
+yerux fmt --check src examples tests bench/src bench/net/src
 yerux test src tests
 for manifest in examples/*/yerux.toml; do
   (
@@ -12,3 +12,5 @@ for manifest in examples/*/yerux.toml; do
   )
 done
 (cd bench && yerux build src/main.yx -o "$(mktemp -d)/bench")
+(cd bench/net && yerux build src/main.yx -o "$(mktemp -d)/netbench")
+bash tools/check_docs.sh

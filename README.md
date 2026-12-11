@@ -164,6 +164,11 @@ routes.doc(yawl.operation("Add a book").tag("books").field("title", "string").fi
 
 `yawl.openapi(routes, title, version)` returns the same document as a `json.Value`.
 
+## Learn
+
+[Getting started](docs/GETTING_STARTED.md) goes from nothing to a tested JSON API; the [cookbook](docs/COOKBOOK.md)
+has whole programs for the usual needs. Benchmarks over real sockets are in [bench/](bench/README.md).
+
 ## Five-minute tour
 
 1. In [hello](examples/hello/), run `yerux run` to call a typed route in process.
@@ -224,7 +229,7 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 | State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`), per-extractor custom rejections |
 | Serving | WebSocket routes, threads, graceful shutdown, in-process test client | TLS, HTTP/2, Unix sockets, WebSocket subprotocols and extensions |
 | Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat | SQL database, templates, reverse proxy, OAuth, multipart upload to disk |
-| Docs | this reference | per-topic guides, benchmarks |
+| Docs | this reference, getting started, cookbook, benchmarks | per-topic guides |
 
 ## Streaming and shutdown
 

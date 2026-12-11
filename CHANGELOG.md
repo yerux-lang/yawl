@@ -7,6 +7,8 @@
 - `yawl.serve` now starts 64 workers (`yawl.config()`), and open sockets and streams are limited to 48
   (`App.limit_open`), so they cannot take every worker.
 - Example `chat` (echo and rooms).
+- Docs: [getting started](docs/GETTING_STARTED.md) and a [cookbook](docs/COOKBOOK.md), built and tested by
+  `check.sh`. A benchmark over real sockets (`bench/net`).
 
 ## 0.6.0
 

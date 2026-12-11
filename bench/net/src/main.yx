@@ -1,0 +1,124 @@
+// A benchmark over real sockets: the application serves on a free port and threads of this program ask it, each
+// reusing its connection while the server allows. Client and server share the machine, so compare runs made on
+// the same one, not these figures with another benchmark.
+// Run `yerux build src/main.yx -o netbench && ./netbench`.
+import yawl
+import std.http.server
+import std.net
+import std.sort
+import std.text
+import std.time
+
+struct Site {}
+
+fn plain(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("ok"))
+}
+
+// 0 failed, 1 answered and the server closes, 2 answered and the connection stays
+fn ask(s: mut net.TcpStream) -> Int {
+  if net.write(s, "GET / HTTP/1.1\r\nHost: x\r\n\r\n").is_err() { return 0 }
+  var head = String.new()
+  match net.read_until(s, "\r\n\r\n", 4096) {
+    Ok(read) => { head = move read }
+    Err(_) => { return 0 }
+  }
+  if !head.starts_with("HTTP/1.1 200") { return 0 }
+  if net.read_exact(s, 2).is_err() { return 0 }
+  return if head.find("Connection: close") >= 0 { 1 } else { 2 }
+}
+
+fn open(address: view net.SocketAddr) -> Option<net.TcpStream> {
+  match net.connect(address) {
+    Ok(s) => {
+      let limit = net.set_read_timeout(s, 10000)
+      return Some(move s)
+    }
+    Err(_) => { return None }
+  }
+}
+
+// the microseconds each answered request took, connection included when one had to be opened
+fn caller(address: net.SocketAddr, until: Int, reuse: Bool) -> List<Int> {
+  var times = List<Int>.new()
+  var held = List<net.TcpStream>.new()
+  while time.monotonic_ns() < until {
+    let started = time.monotonic_ns()
+    if held.is_empty() {
+      match open(address) {
+        Some(s) => { held.push(move s) }
+        None => { return move times }
+      }
+    }
+    var stream = held.pop()
+    let answer = ask(stream)
+    if answer == 0 { return move times }
+    times.push((time.monotonic_ns() - started) / 1000)
+    if answer == 2 && reuse { held.push(move stream) }
+  }
+  return move times
+}
+
+fn measure(port: Int, name: view String, clients: Int, reuse: Bool, millis: Int) {
+  var all = List<Int>.new()
+  var failed = 0
+  let started = time.monotonic_ns()
+  scope {
+    var callers = List<JoinHandle<List<Int>>>.new()
+    for i in 0..clients {
+      let address = net.address("127.0.0.1", port).unwrap()
+      let until = started + millis * 1000000
+      let h = spawn move { return caller(move address, until, reuse) }
+      callers.push(move h)
+    }
+    while callers.len() > 0 {
+      let h = callers.pop()
+      match h.join() {
+        Ok(times) => {
+          // a caller stops early only when a request fails
+          var spent = 0
+          for i in 0..times.len() { spent = spent + times.at(i) }
+          for i in 0..times.len() { all.push(times.at(i)) }
+          if spent < millis * 500 { failed = failed + 1 }
+        }
+        Err(_) => { failed = failed + 1 }
+      }
+    }
+  }
+  let elapsed = (time.monotonic_ns() - started) / 1000000
+  if all.is_empty() {
+    print("{name}: no answers")
+    return
+  }
+  sort.unstable(all)
+  let rate = all.len() * 1000 / elapsed
+  let half = all.at(all.len() / 2)
+  let slow = all.at(all.len() * 99 / 100)
+  let worst = all.at(all.len() - 1)
+  print("{name}: {rate} requests/s, median {half} us, p99 {slow} us, worst {worst} us, stalled callers {failed}")
+}
+
+fn drive(port: Int, stop: server.Stop) -> Int {
+  let millis = 3000
+  measure(port, "1 connection, kept", 1, true, millis)
+  measure(port, "16 connections, kept", 16, true, millis)
+  measure(port, "64 connections, kept", 64, true, millis)
+  measure(port, "256 connections, kept", 256, true, millis)
+  measure(port, "16 callers, a connection per request", 16, false, millis)
+  stop.request()
+  return 0
+}
+
+fn main() {
+  var routes = yawl.router < Site > ()
+  routes.get("/", plain)
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  scope {
+    let asking = stop.share()
+    let driver = spawn move { return drive(port, move asking) }
+    yawl.serve_listener(listener, yawl.app(Site {}, move routes), yawl.config(), stop)
+    let done = driver.join()
+  }
+}

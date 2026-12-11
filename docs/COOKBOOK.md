@@ -1,0 +1,292 @@
+# Cookbook
+
+Each recipe is a whole program with its test: copy it into `src/main.yx` of the project made in
+[getting started](GETTING_STARTED.md) and run `yerux test src`. `check.sh` runs them all.
+
+- [Path and query parameters](#path-and-query-parameters)
+- [Your own error type](#your-own-error-type)
+- [Protected routes](#protected-routes)
+- [Sign-in with a signed cookie](#sign-in-with-a-signed-cookie)
+- [Calls from a browser: CORS and a rate limit](#calls-from-a-browser-cors-and-a-rate-limit)
+- [Server-sent events](#server-sent-events)
+- [WebSocket](#websocket)
+
+## Path and query parameters
+
+```yerux
+import yawl
+import yawl.testing
+import std.validation
+
+struct Site {}
+struct Item { id: Int }
+struct Page { limit: Option<Int>, tag: Option<String> }
+derive FromForm for Item
+derive FromForm for Page
+
+fn show(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let item = Item.from_form(req.params)?      // from the path
+  let page = Page.from_form(req.query)?       // from ?limit=..&tag=..
+  let limit = page.limit.unwrap_or(10)
+  return Ok(yawl.text("item {item.id}, limit {limit}"))
+}
+
+fn application() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get("/items/:id", show)
+  return yawl.app(Site {}, move routes)
+}
+
+test "typed parameters" {
+  let client = testing.client(application())
+  assert(client.get("/items/7?limit=3").body.eq("item 7, limit 3"))
+  assert(client.get("/items/7").body.eq("item 7, limit 10"))
+  assert(client.get("/items/seven").status == 422)
+  assert(client.get("/items/7?limit=many").status == 422)
+}
+
+fn main() { let _ = yawl.serve(application(), 3000) }
+```
+
+## Your own error type
+
+Say once how each failure is answered; handlers return `Err(yawl.fail(..))`.
+
+```yerux
+import yawl
+import yawl.testing
+
+struct Site {}
+
+enum StoreError { Missing, Busy }
+
+impl yawl.IntoResponse for StoreError {
+  fn into_response(self) -> yawl.Response {
+    match self {
+      Missing => { return yawl.status(404, yawl.text("no such thing")) }
+      Busy => { return yawl.status(503, yawl.text("try again")) }
+    }
+  }
+}
+
+fn show(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  if req.param_int("id")? == 0 { return Err(yawl.fail(StoreError.Busy)) }
+  return Err(yawl.fail(StoreError.Missing))
+}
+
+fn application() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get("/things/:id", show)
+  return yawl.app(Site {}, move routes)
+}
+
+test "one answer per failure" {
+  let client = testing.client(application())
+  assert(client.get("/things/0").status == 503)
+  assert(client.get("/things/1").status == 404)
+}
+
+fn main() { let _ = yawl.serve(application(), 3000) }
+```
+
+## Protected routes
+
+`Bearer` guards the routes of one group; `verify` answers who the token belongs to.
+
+```yerux
+import yawl
+import yawl.testing
+
+struct Site { token: String }
+
+fn verify(site: view Site, token: view String) -> Option<String> {
+  if token.eq(site.token) { return Some(String.from("admin")) }
+  return None
+}
+
+fn secret(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("hello, {req.subject()?}"))
+}
+
+fn open(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("anyone"))
+}
+
+fn application(token: String) -> yawl.App<Site> {
+  var private = yawl.router<Site>()
+  private.get("/secret", secret)
+  private.route_layer(yawl.Layer<Site>.Bearer(verify))
+  var routes = yawl.router<Site>()
+  routes.get("/", open)
+  routes.nest("/admin", move private)
+  return yawl.app(Site { token: move token }, move routes)
+}
+
+test "only with the token" {
+  let client = testing.client(application(String.from("t0k")))
+  assert(client.get("/").status == 200)
+  assert(client.get("/admin/secret").status == 401)
+  var headers = List<String>.new()
+  headers.push(String.from("Authorization: Bearer t0k"))
+  assert(client.send("GET", "/admin/secret", headers, "").body.eq("hello, admin"))
+}
+
+fn main() {
+  // read it from the environment in a real service
+  let _ = yawl.serve(application(String.from("change me")), 3000)
+}
+```
+
+## Sign-in with a signed cookie
+
+The visitor can read the cookie but not change it. Keep the key out of the source, and check the password before
+signing (`crypto.verify_password` in `std.crypto`).
+
+```yerux
+import yawl
+import yawl.testing
+
+struct Site { key: String }
+
+fn sign_in(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var answer = yawl.no_content()
+  if !yawl.set_signed_cookie(answer, "user", req.param("name")?, site.key) {
+    return Err(yawl.reject(400, "that name cannot be kept in a cookie"))
+  }
+  return Ok(move answer)
+}
+
+fn me(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  match req.signed_cookie("user", site.key) {
+    Some(user) => { return Ok(yawl.text(user)) }
+    None => { return Err(yawl.reject(401, "not signed in")) }
+  }
+}
+
+fn application() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.post("/session/:name", sign_in)
+  routes.get("/me", me)
+  return yawl.app(Site { key: String.from("replace with 32 random bytes") }, move routes)
+}
+
+test "the cookie signs the visitor in" {
+  let client = testing.client(application())
+  assert(client.get("/me").status == 401)
+  let none = List<String>.new()
+  let answer = client.send("POST", "/session/ana", none, "")
+  let cookie = testing.header(answer, "Set-Cookie")
+  var headers = List<String>.new()
+  headers.push("Cookie: {cookie.slice(0, cookie.find(";"))}")
+  assert(client.send("GET", "/me", headers, "").body.eq("ana"))
+  var forged = List<String>.new()
+  forged.push(String.from("Cookie: user=root"))
+  assert(client.send("GET", "/me", forged, "").status == 401)
+}
+
+fn main() { let _ = yawl.serve(application(), 3000) }
+```
+
+## Calls from a browser: CORS and a rate limit
+
+```yerux
+import yawl
+import yawl.testing
+
+struct Site {}
+
+fn data(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("42"))
+}
+
+fn application() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get("/data", data)
+  let limit = Shared.new(yawl.rate_limit(2, 60000))        // two requests a minute, for everyone together
+  routes.layer(yawl.Layer<Site>.Rate(move limit))
+  routes.layer(yawl.Layer<Site>.Cors(yawl.cors("https://app.example")))
+  return yawl.app(Site {}, move routes)
+}
+
+test "the third request waits" {
+  let client = testing.client(application())
+  var headers = List<String>.new()
+  headers.push(String.from("Origin: https://app.example"))
+  let first = client.send("GET", "/data", headers, "")
+  assert(testing.header(first, "Access-Control-Allow-Origin").eq("https://app.example"))
+  assert(client.get("/data").status == 200)
+  assert(client.get("/data").status == 429)
+}
+
+fn main() { let _ = yawl.serve(application(), 3000) }
+```
+
+## Server-sent events
+
+The handler runs on a worker while the visitor stays: keep the loop bounded.
+
+```yerux
+import yawl
+import yawl.testing
+import std.http.server
+import std.io
+
+struct Site {}
+
+fn clock(site: view Site, req: view yawl.Request, out: mut server.Stream) {
+  if !out.start(200, "text/event-stream") { return }
+  for second in 0..60 {
+    if !out.event("tick", "{second}") { return }
+    io.sleep_ms(1000)
+  }
+}
+
+fn application() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get_stream("/clock", clock)
+  return yawl.app(Site {}, move routes)
+}
+
+test "the route exists" {
+  let client = testing.client(application())
+  assert(client.get("/nothing").status == 404)
+}
+
+fn main() { let _ = yawl.serve(application(), 3000) }   // curl -N http://127.0.0.1:3000/clock
+```
+
+## WebSocket
+
+Needs a Yerux release with `std.websocket` (after 2.0.0). `receive` waits for as long as it is told, so the loop
+notices when the server stops. [examples/chat](../examples/chat/) has rooms and a test over a real socket.
+
+```yerux
+import yawl
+import yawl.testing
+import std.websocket
+
+struct Site {}
+
+fn echo(site: view Site, req: view yawl.Request, socket: mut websocket.Socket) {
+  while socket.open() {
+    match socket.receive(500) {
+      Text(message) => { let sent = socket.send_text(message) }
+      Closed(_) => { return }
+      _ => {}
+    }
+  }
+}
+
+fn application() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.ws("/echo", echo)
+  return yawl.app(Site {}, move routes)
+}
+
+test "without a handshake the route asks for one" {
+  let client = testing.client(application())
+  assert(client.get("/echo").status == 426)
+}
+
+fn main() { let _ = yawl.serve(application(), 3000) }
+```
