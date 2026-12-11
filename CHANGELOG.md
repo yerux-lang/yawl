@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Layer stacks: `yawl.stack<S>().with(..)`, `Router.wrap`, `Router.route_wrap` (first layer outermost).
+- Typed errors: `yawl.fail(error)` for any `IntoResponse`.
+- `Router.serve_file`.
+- Tests for layer order, typed errors, timeout, body limit, static files and graceful shutdown on a real socket.
+
 ## 0.3.0
 
 - Routing: `Router.any`, `Router.method_not_allowed_fallback`.

@@ -97,6 +97,27 @@ routes.layer(yawl.Layer<State>.Trace)
 `Bearer` answers 401 without a token `verify` accepts, and hands what it returned to the handler as
 `req.subject()?`. How tokens are made is yours: the [auth example](examples/auth/) signs JWTs.
 
+## Layer stacks and typed errors
+
+`routes.wrap(stack)` applies several layers at once, read from the outside in, like a tower `ServiceBuilder`;
+`route_wrap` leaves the fallback out.
+
+```
+routes.wrap(yawl.stack<Site>().with(yawl.Layer<Site>.Trace).with(yawl.Layer<Site>.Timeout(5000)))
+```
+
+Give your error type one `IntoResponse` and every handler returns it with `yawl.fail`:
+
+```
+enum StoreError { Missing(String), Busy }
+impl yawl.IntoResponse for StoreError { fn into_response(self) -> yawl.Response { .. } }
+
+return Err(yawl.fail(StoreError.Busy))
+```
+
+Shared state is the `S` of `yawl.app(state, routes)`: every handler and layer gets `view S`. `serve_file(path,
+folder, name)` serves one file and `serve_dir` a folder.
+
 ## OpenAPI
 
 `routes.doc(..)` describes the route added last, and `routes.serve_openapi("/openapi.json", title, version)`
@@ -133,7 +154,7 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 | Routing | methods, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir | `HEAD`/`OPTIONS` helpers, mounting another service, typed paths, trailing-slash redirect |
 | Extractors | path, query (typed and repeated), form, multipart, JSON (flat typed or tree), NDJSON, headers, cookies (plain, signed), bearer, matched path, request id | automatic injection by handler signature (no reflection), nested typed JSON, private (encrypted) cookies, connection address, raw byte streams |
 | Responses | text, HTML, JSON, NDJSON, status, headers, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
-| Middleware | `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit, gzip, set header, bearer, request id | cancelling a late handler, catch-panic, request decompression, metrics |
+| Middleware | layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit, gzip, set header, bearer, request id | cancelling a late handler, catch-panic, request decompression, metrics |
 | State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`), per-extractor custom rejections |
 | Serving | threads, graceful shutdown, in-process test client | TLS, HTTP/2, Unix sockets, WebSockets |
 | Examples | hello, todos, REST API, JWT auth, forms and static site, recipes | database, templates, reverse proxy, OAuth, multipart upload to disk, Prometheus |

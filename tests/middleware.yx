@@ -1,0 +1,104 @@
+import yawl
+import testing
+import std.io
+import std.text
+
+struct Site { name: String }
+
+enum StoreError { Missing(String), Busy }
+
+impl yawl.IntoResponse for StoreError {
+  fn into_response(self) -> yawl.Response {
+    match self {
+      Missing(what) => { return yawl.status(404, yawl.text("no {what}")) }
+      Busy => { return yawl.status(503, yawl.text("try later")) }
+    }
+  }
+}
+
+fn hello(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("hello from {site.name}"))
+}
+
+fn lookup(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  if req.query_param("busy").is_some() { return Err(yawl.fail(StoreError.Busy)) }
+  return Err(yawl.fail(StoreError.Missing(req.param("id")?)))
+}
+
+fn slow(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  io.sleep_ms(30)
+  return Ok(yawl.text("late"))
+}
+
+fn outer(site: view Site, req: view yawl.Request, answer: yawl.Response) -> yawl.Response {
+  var out = move answer
+  yawl.header(out, "X-Order", "outer")
+  return move out
+}
+
+fn inner(site: view Site, req: view yawl.Request, answer: yawl.Response) -> yawl.Response {
+  var out = move answer
+  yawl.header(out, "X-Order", "inner")
+  return move out
+}
+
+fn order(answer: view yawl.Response) -> String {
+  var seen = String.new()
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.eq("X-Order") { seen.push_str("{answer.headers.at(i).1};") }
+  }
+  return move seen
+}
+
+fn site() -> yawl.App<Site> {
+  var timed = yawl.router<Site>()
+  timed.get("/slow", slow)
+  timed.route_wrap(yawl.stack<Site>().with(yawl.Layer<Site>.Timeout(5)))
+  var routes = yawl.router<Site>()
+  routes.get("/", hello)
+  routes.get("/items/:id", lookup)
+  routes.post("/items/:id", lookup)
+  routes.serve_file("/app.css", "tests/public", "app.css")
+  routes.serve_dir("/public", "tests/public")
+  routes.merge(move timed)
+  routes.wrap(
+    yawl.stack<Site>()
+      .with(yawl.Layer<Site>.MapResponse(outer))
+      .with(yawl.Layer<Site>.MapResponse(inner))
+      .with(yawl.Layer<Site>.BodyLimit(8)))
+  return yawl.app(Site { name: String.from("tests") }, move routes)
+}
+
+test "a stack runs from its first layer inwards" {
+  let client = testing.client(site())
+  let answer = client.get("/")
+  assert(answer.body.eq("hello from tests"))
+  // the inner layer sees the answer first, so its header comes first
+  assert(order(answer).eq("inner;outer;"))
+}
+
+test "typed errors choose their own status" {
+  let client = testing.client(site())
+  let missing = client.get("/items/7")
+  assert(missing.status == 404)
+  assert(missing.body.eq("no 7"))
+  assert(client.get("/items/7?busy=1").status == 503)
+}
+
+test "timeout and body limit refuse, and the other layers still see the answer" {
+  let client = testing.client(site())
+  assert(client.get("/slow").status == 408)
+  let big = client.send("POST", "/items/1", List<String>.new(), "123456789")
+  assert(big.status == 413)
+  assert(order(big).eq("inner;outer;"))
+}
+
+test "static files are served and nothing outside their folder" {
+  let client = testing.client(site())
+  let one = client.get("/app.css")
+  assert(one.status == 200)
+  assert(text.contains(testing.header(one, "Content-Type"), "text/css"))
+  assert(client.get("/public/app.css").body.eq(one.body))
+  assert(client.get("/public/../middleware.yx").status != 200)
+  assert(client.get("/public/%2e%2e/middleware.yx").status != 200)
+}
