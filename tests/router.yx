@@ -20,13 +20,13 @@ fn member(site: view Site, token: view String) -> Option<String> {
 }
 
 fn site() -> yawl.App<Site> {
-  var members = yawl.router < Site > ()
+  var members = yawl.router<Site>()
   members.get("/me", who)
   members.route_layer(yawl.Layer<Site>.Bearer(member))
-  var team = yawl.router < Site > ()
+  var team = yawl.router<Site>()
   team.get("/", open)
   team.nest("/members/", move members)
-  var routes = yawl.router < Site > ()
+  var routes = yawl.router<Site>()
   routes.get("/open", open)
   routes.nest("/teams/:team/", move team)
   routes.serve_openapi("/spec", "t", "1")
@@ -82,7 +82,7 @@ fn read_inputs(_site: view Int, req: mut yawl.Request) -> Result<yawl.Response, 
 }
 
 test "seeded route segments, repeated queries and multipart boundaries round-trip" {
-  var routes = yawl.router < Int > ()
+  var routes = yawl.router<Int>()
   routes.get("/items/:item", read_inputs)
   routes.post("/items/:item", read_inputs)
   let client = testing.client(yawl.app(0, move routes))

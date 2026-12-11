@@ -51,17 +51,17 @@ fn order(answer: view yawl.Response) -> String {
 }
 
 fn site() -> yawl.App<Site> {
-  var timed = yawl.router < Site > ()
+  var timed = yawl.router<Site>()
   timed.get("/slow", slow)
-  timed.route_wrap(yawl.stack < Site > ().with(yawl.Layer<Site>.Timeout(5)))
-  var routes = yawl.router < Site > ()
+  timed.route_wrap(yawl.stack<Site>().with(yawl.Layer<Site>.Timeout(5)))
+  var routes = yawl.router<Site>()
   routes.get("/", hello)
   routes.get("/items/:id", lookup)
   routes.post("/items/:id", lookup)
   routes.serve_file("/app.css", "tests/public", "app.css")
   routes.serve_dir("/public", "tests/public")
   routes.merge(move timed)
-  routes.wrap(yawl.stack < Site > ().with(yawl.Layer<Site>.MapResponse(outer)).with(yawl.Layer<Site>.MapResponse(inner)).with(yawl.Layer<Site>.BodyLimit(8)))
+  routes.wrap(yawl.stack<Site>().with(yawl.Layer<Site>.MapResponse(outer)).with(yawl.Layer<Site>.MapResponse(inner)).with(yawl.Layer<Site>.BodyLimit(8)))
   return yawl.app(Site { name: String.from("tests") }, move routes)
 }
 
@@ -122,7 +122,7 @@ fn plain(site: view Nothing, req: mut yawl.Request) -> Result<yawl.Response, yaw
 struct Nothing {}
 
 test "HEAD answers as GET does, and a wrong method says which are allowed" {
-  var routes = yawl.router < Nothing > ()
+  var routes = yawl.router<Nothing>()
   routes.get("/", plain)
   let client = testing.client(yawl.app(Nothing {}, move routes))
   let none = List<String>.new()
@@ -135,7 +135,7 @@ test "HEAD answers as GET does, and a wrong method says which are allowed" {
 test "SameOrigin refuses what a page of another site would send" {
   var trusted = List<String>.new()
   trusted.push(String.from("https://app.example"))
-  var routes = yawl.router < Nothing > ()
+  var routes = yawl.router<Nothing>()
   routes.get("/", plain)
   routes.post("/", plain)
   routes.layer(yawl.Layer<Nothing>.SameOrigin(move trusted))

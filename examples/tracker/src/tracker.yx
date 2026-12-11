@@ -333,14 +333,14 @@ pub fn application(uploads: view String, key: view String, accounts: view List <
   let sessions = server.session_store(key, config)?
   let counted = Shared.new(yawl.metrics())
 
-  var entry = yawl.router < State > ()
+  var entry = yawl.router<State>()
   entry.post("/session", sign_in)
   entry.doc(yawl.operation("Sign in").tag("session").field("name", "string").field("password", "string").returns(204, "Signed in"))
   // ten attempts a minute, for everyone together
   let attempts = Shared.new(yawl.rate_limit(10, 60000))
   entry.route_layer(yawl.Layer<State>.Rate(move attempts))
 
-  var routes = yawl.router < State > ()
+  var routes = yawl.router<State>()
   routes.delete("/session", sign_out)
   routes.get("/issues", list)
   routes.doc(yawl.operation("List issues").tag("issues").query("open", "boolean").query("label", "string").query("limit", "integer").query("offset", "integer"))

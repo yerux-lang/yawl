@@ -64,11 +64,11 @@ fn request_id(site: view Site, req: mut yawl.Request, next: view yawl.Next<Site>
 }
 
 fn application() -> yawl.App<Site> {
-  var api = yawl.router < Site > ()
+  var api = yawl.router<Site>()
   api.get("/:version/foo", version)
   api.get("/count", count)
   api.layer(yawl.Layer<Site>.Cors(yawl.cors("http://localhost:4000")))
-  var routes = yawl.router < Site > ()
+  var routes = yawl.router<Site>()
   routes.get("/", show_form)
   routes.post("/", accept_form)
   routes.post("/upload", upload)

@@ -40,7 +40,7 @@ fn create(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.
 }
 
 fn site() -> yawl.App<Site> {
-  var routes = yawl.router < Site > ()
+  var routes = yawl.router<Site>()
   routes.post("/books", create)
   return yawl.app(Site {}, move routes)
 }

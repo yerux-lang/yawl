@@ -65,7 +65,7 @@ fn room(site: view Site, req: view yawl.Request, socket: mut websocket.Socket) {
 }
 
 pub fn application() -> yawl.App<Site> {
-  var routes = yawl.router < Site > ()
+  var routes = yawl.router<Site>()
   routes.ws("/echo", echo)
   routes.ws("/rooms/:room", room)
   return yawl.app(Site { log: Locked.new(List<Said>.new()) }, move routes)

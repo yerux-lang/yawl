@@ -56,7 +56,7 @@ fn remove(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.
 pub fn application(path: view String) -> Result<yawl.App<Site>, String> {
   let store = kv.open(path)?
   let counted = Shared.new(yawl.metrics())
-  var routes = yawl.router < Site > ()
+  var routes = yawl.router<Site>()
   routes.get("/notes/:name", show)
   routes.put("/notes/:name", save)
   routes.delete("/notes/:name", remove)

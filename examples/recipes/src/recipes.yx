@@ -69,11 +69,11 @@ fn me(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Reje
 }
 
 pub fn application(key: view String) -> yawl.App<Site> {
-  var one = yawl.router < Site > ()
+  var one = yawl.router<Site>()
   one.get("/items", version_one)
-  var two = yawl.router < Site > ()
+  var two = yawl.router<Site>()
   two.get("/items", version_two)
-  var routes = yawl.router < Site > ()
+  var routes = yawl.router<Site>()
   routes.nest("/v1", move one)
   routes.nest("/v2", move two)
   routes.any("/echo", echo)

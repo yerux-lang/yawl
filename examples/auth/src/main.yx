@@ -185,12 +185,12 @@ fn events(auth: view Auth, req: view yawl.Request, out: mut server.Stream) {
 }
 
 fn application(secret: String, client_secret: String, stop: view server.Stop, quota: Int, trace: Bool) -> yawl.App<Auth> {
-  var guarded = yawl.router < Auth > ()
+  var guarded = yawl.router<Auth>()
   guarded.get("/protected", protected)
   guarded.get("/report/:pages", report)
   guarded.post("/shutdown", shutdown)
   guarded.route_layer(yawl.Layer<Auth>.FromFn(require_token))
-  var routes = yawl.router < Auth > ()
+  var routes = yawl.router<Auth>()
   routes.post("/authorize", authorize)
   routes.merge(move guarded)
   routes.get_stream("/events", events)

@@ -172,7 +172,7 @@ fn book_operation(summary: view String) -> yawl.Operation {
 }
 
 fn reading() -> yawl.Router<State> {
-  var routes = yawl.router < State > ()
+  var routes = yawl.router<State>()
   routes.get("/books", list)
   routes.doc(book_operation("List books").query("limit", "integer").query("offset", "integer").query("author", "string"))
   routes.get("/books/:id", show)
@@ -181,7 +181,7 @@ fn reading() -> yawl.Router<State> {
 }
 
 fn writing() -> yawl.Router<State> {
-  var routes = yawl.router < State > ()
+  var routes = yawl.router<State>()
   routes.post("/books", create)
   routes.doc(book_operation("Add a book").field("title", "string").field("author", "string").field("year", "integer").returns(201, "Created").returns(422, "Invalid book"))
   routes.patch("/books/:id", change)
@@ -197,7 +197,7 @@ fn writing() -> yawl.Router<State> {
 pub fn application(token: view String, traced: Bool) -> yawl.App<State> {
   var version = reading()
   version.merge(writing())
-  var routes = yawl.router < State > ()
+  var routes = yawl.router<State>()
   routes.get("/health", health)
   routes.nest("/api/v1", move version)
   routes.serve_openapi("/openapi.json", "Bookshelf", "1.0.0")

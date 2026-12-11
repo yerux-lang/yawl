@@ -14,7 +14,7 @@ fn check(site: view Site, token: view String) -> Option<String> {
 }
 
 fn application() -> yawl.App<Site> {
-  var routes = yawl.router < Site > ()
+  var routes = yawl.router<Site>()
   routes.ws("/private", who)
   routes.route_layer(yawl.Layer<Site>.Bearer(check))
   routes.route_layer(yawl.Layer<Site>.Gzip)

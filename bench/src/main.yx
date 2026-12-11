@@ -20,12 +20,12 @@ fn show(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Re
 fn pass(site: view Site, req: view yawl.Request, answer: yawl.Response) -> yawl.Response { return move answer }
 
 fn application() -> yawl.App<Site> {
-  var routes = yawl.router < Site > ()
+  var routes = yawl.router<Site>()
   routes.get("/", plain)
   for i in 0..50 { routes.get("/filler/{i}", plain) }
-  var layered = yawl.router < Site > ()
+  var layered = yawl.router<Site>()
   layered.get("/books/:id", show)
-  layered.route_wrap(yawl.stack < Site > ().with(yawl.Layer<Site>.MapResponse(pass)).with(yawl.Layer<Site>.Timeout(1000)).with(yawl.Layer<Site>.BodyLimit(1024)))
+  layered.route_wrap(yawl.stack<Site>().with(yawl.Layer<Site>.MapResponse(pass)).with(yawl.Layer<Site>.Timeout(1000)).with(yawl.Layer<Site>.BodyLimit(1024)))
   routes.merge(move layered)
   return yawl.app(Site {}, move routes)
 }

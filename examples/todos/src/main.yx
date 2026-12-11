@@ -103,7 +103,7 @@ fn remove(db: view Db, req: mut yawl.Request) -> Result<yawl.Response, yawl.Reje
 }
 
 fn application(traced: Bool) -> yawl.App<Db> {
-  var routes = yawl.router < Db > ()
+  var routes = yawl.router<Db>()
   routes.get("/todos", index)
   routes.post("/todos", create)
   routes.patch("/todos/:id", update)

@@ -110,7 +110,7 @@ fn drive(port: Int, stop: server.Stop) -> Int {
 }
 
 fn main() {
-  var routes = yawl.router < Site > ()
+  var routes = yawl.router<Site>()
   routes.get("/", plain)
   let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
   let port = net.listener_local_addr(listener).unwrap().port
