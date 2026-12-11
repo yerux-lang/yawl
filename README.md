@@ -183,6 +183,32 @@ Run `bash check.sh` at the package root to test the library and run the examples
 `Router.serve_metrics("/metrics", counted)` shows them in the Prometheus format. `counted` is a
 `Shared.new(yawl.metrics())`. See [examples/notes](examples/notes/), which also keeps its data in a file.
 
+## WebSocket
+
+```
+fn echo(site: view Site, req: view yawl.Request, socket: mut websocket.Socket) {
+  while socket.open() {                                   // false once closed or the server is stopping
+    match socket.receive(500) {
+      Text(message) => { let sent = socket.send_text(message) }
+      Closed(_) => { return }
+      _ => {}
+    }
+  }
+}
+
+routes.ws("/echo", echo)                                  // import std.websocket
+```
+
+The handler gets the request that opened the socket (parameters, query, headers, `subject()`). The `Bearer` and
+`Rate` layers of the route guard the handshake; the others apply to answers only. A page of another site is
+refused with 403 (a browser sends your cookies with its WebSocket); `allow_socket_origin` names the others you
+accept. Browsers cannot set `Authorization` on a WebSocket: for them, check a signed cookie in the handler or a
+token in the first message. A request that is not a handshake gets 426.
+
+Each open socket occupies one of the server's workers. Test with `websocket.connect` against
+`yawl.serve_listener` on port 0, as [examples/chat](examples/chat/) does; the in-process client only sees the
+answer to the handshake. Needs a Yerux release with `std.websocket` (after 2.0.0).
+
 ## Coverage against Axum
 
 Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the Axum examples.
@@ -194,8 +220,8 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 | Responses | text, HTML, JSON, NDJSON, status, headers, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
 | Middleware | metrics, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit, gzip, set header, bearer, request id | cancelling a late handler, catch-panic, request decompression, latency histograms |
 | State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`), per-extractor custom rejections |
-| Serving | threads, graceful shutdown, in-process test client | TLS, HTTP/2, Unix sockets, WebSockets |
-| Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus | SQL database, templates, reverse proxy, OAuth, multipart upload to disk |
+| Serving | WebSocket routes, threads, graceful shutdown, in-process test client | TLS, HTTP/2, Unix sockets, WebSocket subprotocols and extensions |
+| Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat | SQL database, templates, reverse proxy, OAuth, multipart upload to disk |
 | Docs | this reference | per-topic guides, benchmarks |
 
 ## Streaming and shutdown
@@ -209,7 +235,7 @@ CORS, compression and rate limiting, apply to buffered routes. Stream headers ar
 `yawl.serve_until(app, port, config, stop)` binds to loopback and returns after the shared
 `server.Stop` is requested and active workers have finished their current requests. The auth example exposes an
 authenticated stop endpoint. `Timeout` changes the status of a late buffered response after the handler
-returns. TLS termination, WebSockets, automatic extractor injection and per-client rate limiting are outside
+returns. TLS termination, automatic extractor injection and per-client rate limiting are outside
 the package scope.
 
 CORS preflight checks the buffered route selected by the requested method, and validates the origin

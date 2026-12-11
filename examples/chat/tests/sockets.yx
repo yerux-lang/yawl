@@ -1,0 +1,70 @@
+import yawl
+import yawl.testing
+import rooms
+import std.http.server
+import std.net
+import std.websocket
+
+fn said(socket: mut websocket.Socket) -> String {
+  match socket.receive(3000) {
+    Text(message) => { return move message }
+    Closed(code) => { return "closed {code}" }
+    _ => { return String.from("nothing") }
+  }
+}
+
+fn visit(port: Int, stop: server.Stop) -> Int {
+  let address = net.address("127.0.0.1", port).unwrap()
+  let none = List<String>.new()
+  var echo = websocket.connect(address, "/echo", none, 3000).unwrap()
+  assert(echo.send_text("hello"))
+  let back = said(echo)
+  assert(back.eq("hello"))
+
+  var ana = websocket.connect(address, "/rooms/yard?name=ana", none, 3000).unwrap()
+  assert(ana.send_text("anyone here?"))
+  let own = said(ana)
+  assert(own.eq("ana: anyone here?"))
+  var ben = websocket.connect(address, "/rooms/yard?name=ben", none, 3000).unwrap()
+  let before = said(ben)
+  assert(before.eq("ana: anyone here?"))
+  assert(ben.send_text("me"))
+  let heard = said(ana)
+  assert(heard.eq("ben: me"))
+  var other = websocket.connect(address, "/rooms/attic", none, 3000).unwrap()
+  match other.receive(300) {
+    Timeout => {}
+    _ => { assert(false) }
+  }
+
+  var elsewhere = List<String>.new()
+  elsewhere.push(String.from("Origin: http://evil.example"))
+  match websocket.connect(address, "/echo", elsewhere, 3000) {
+    Ok(_) => { assert(false) }
+    Err(problem) => { assert(problem.eq("handshake refused: HTTP/1.1 403 Forbidden")) }
+  }
+  stop.request()
+  let last = said(echo)
+  assert(last.eq("closed 1001"))
+  return 0
+}
+
+test "echo, rooms and the origin check over a real socket" {
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  var config = server.config()
+  config.workers = 6
+  scope {
+    let theirs = stop.share()
+    let visitor = spawn move { return visit(port, move theirs) }
+    yawl.serve_listener(listener, rooms.application(), config, stop)
+    assert(visitor.join().unwrap() == 0)
+  }
+}
+
+test "without a handshake the route asks for one" {
+  let client = testing.client(rooms.application())
+  let answer = client.get("/echo")
+  assert(answer.status == 426)
+}

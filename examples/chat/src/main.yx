@@ -1,0 +1,23 @@
+import yawl
+import yawl.testing
+import rooms
+import std.env
+
+fn main() { env.exit(run()) }
+
+// no arguments: one request in process; `serve PORT` listens
+fn run() -> Int {
+  let args = env.args()
+  var port = 0
+  if args.len() > 1 {
+    if args.len() != 3 || !args.at(1).eq("serve") || !args.at(2).parse_int(port) || port < 1 || port > 65535 {
+      print("usage: yerux run src/main.yx -- serve PORT")
+      return 2
+    }
+    return yawl.serve(rooms.application(), port)
+  }
+  let client = testing.client(rooms.application())
+  let answer = client.get("/echo")
+  print("GET /echo without a handshake: {answer.status}")
+  return 0
+}

@@ -1,0 +1,50 @@
+// The layers of a WebSocket route guard its handshake.
+import yawl
+import testing
+import std.http.server
+import std.websocket
+
+struct Site {}
+
+fn who(site: view Site, req: view yawl.Request, socket: mut websocket.Socket) {}
+
+fn check(site: view Site, token: view String) -> Option<String> {
+  if token.eq("good") { return Some(String.from("ana")) }
+  return None
+}
+
+fn application() -> yawl.App<Site> {
+  var routes = yawl.router < Site > ()
+  routes.ws("/private", who)
+  routes.route_layer(yawl.Layer<Site>.Bearer(check))
+  routes.route_layer(yawl.Layer<Site>.Gzip)
+  routes.allow_socket_origin("https://app.example")
+  routes.serve_openapi("/openapi.json", "t", "1")
+  return yawl.app(Site {}, move routes)
+}
+
+fn handshake(extra: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push(String.from("Upgrade: websocket"))
+  out.push(String.from("Connection: Upgrade"))
+  out.push(String.from("Sec-WebSocket-Version: 13"))
+  out.push(String.from("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="))
+  if !extra.is_empty() { out.push(extra.clone()) }
+  return move out
+}
+
+test "a token and the origin are checked before the upgrade" {
+  let client = testing.client(application())
+  assert(client.send("GET", "/private", handshake(""), "").status == 401)
+  assert(client.send("GET", "/private", handshake("Authorization: Bearer bad"), "").status == 401)
+  var good = handshake("Authorization: Bearer good")
+  let accepted = client.send("GET", "/private", good, "")
+  assert(accepted.status == 101)
+  let accept = testing.header(accepted, "Sec-WebSocket-Accept")
+  assert(accept.eq("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="))
+  good.push(String.from("Origin: https://app.example"))
+  assert(client.send("GET", "/private", good, "").status == 101)
+  var foreign = handshake("Authorization: Bearer good")
+  foreign.push(String.from("Origin: https://evil.example"))
+  assert(client.send("GET", "/private", foreign, "").status == 403)
+}

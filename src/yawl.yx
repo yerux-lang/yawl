@@ -13,6 +13,7 @@
 // The router is built once and shared by the workers: handlers and middleware are `shared fn` values.
 import std.crypto
 import std.http.server
+import std.websocket
 import std.json
 import std.net
 import std.time
@@ -430,6 +431,8 @@ pub enum Target<S> {
   Spec(String, String),
   /// what `serve_metrics` registers
   Counters(Shared<Metrics>),
+  /// what `ws` registers
+  Socket(shared fn(view S, view Request, mut websocket.Socket)),
   Call(shared fn(view S, mut Request) -> Result<Response, Rejection>),
   /// the files of a directory, under the `*file` segment of the route
   Dir(String),
@@ -604,10 +607,13 @@ pub struct Router<S> {
   /// what answers a known path asked with a method it does not have
   refusals: List<shared fn(view S, mut Request) -> Result<Response,
   Rejection>>,
+  /// extra origins for the WebSocket routes
+  origins: List<String>,
 }
 
 pub fn router<S>() -> Router<S> {
   return Router<S> {
+    origins: List<String>.new(),
     entries: List<Entry<S>>.new(),
     layers: List<Layer<S>>.new(),
     outer: List<Int>.new(),
@@ -640,6 +646,17 @@ impl < S > Router<S> {
   fn get_stream(mut self, pattern: view String, handler: shared fn(view S, view Request, mut server.Stream)) {
     self.add("GET", pattern, Target<S>.Stream(move handler))
   }
+
+  /// A WebSocket route (GET `pattern`): `handler` runs while the connection is open, with the request that opened
+  /// it (parameters, query, headers, `subject()`). The `Bearer` and `Rate` layers of the route guard the
+  /// handshake; the other layers apply to answers only. Another site's page is refused with 403 unless
+  /// `allow_socket_origin` names it.
+  fn ws(mut self, pattern: view String, handler: shared fn(view S, view Request, mut websocket.Socket)) {
+    self.add("GET", pattern, Target<S>.Socket(move handler))
+  }
+
+  /// Another origin (`https://app.example.org`) whose pages may open the WebSocket routes.
+  fn allow_socket_origin(mut self, origin: view String) { self.origins.push(origin.to_lower()) }
 
   fn post(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
     self.route("POST", pattern, move handler)
@@ -736,9 +753,16 @@ impl < S > Router<S> {
   }
 
   fn apply_buffered_layer(mut self, id: Int) {
+    var guards = false
+    match self.layers.at(id) {
+      Bearer(_) => { guards = true }
+      Rate(_) => { guards = true }
+      _ => {}
+    }
     for i in 0..self.entries.len() {
       match self.entries.at(i).target {
         Stream(_) => {}
+        Socket(_) => { if guards { self.entries.at(i).layers.push(id) } }
         _ => { self.entries.at(i).layers.push(id) }
       }
     }
@@ -769,6 +793,7 @@ impl < S > Router<S> {
       let handler = other.fallbacks.remove(0)
       self.fallbacks.push(move handler)
     }
+    for i in 0..other.origins.len() { self.origins.push(other.origins.at(i).clone()) }
     while other.refusals.len() > 0 {
       let handler = other.refusals.remove(0)
       self.refusals.push(move handler)
@@ -792,6 +817,16 @@ fn following<S>(next: view Next<S>) -> Next<S> {
   var chain = List<Int>.new()
   for i in 0..next.chain.len() { chain.push(next.chain.at(i)) }
   return Next<S> { table: next.table.clone(), chain: move chain, entry: next.entry, at: next.at + 1 }
+}
+
+// no Origin (not a browser), the server's own, or one of `allow_socket_origin`
+fn allowed_socket<S>(table: view Router<S>, req: view Request) -> Bool {
+  let origin = match req.header("origin") {
+    Some(value) => { value.to_lower() }
+    None => { return true }
+  }
+  let raw = req.raw()
+  return server.same_origin(raw) || table.origins.contains(origin)
 }
 
 fn answered(result: Result<Response, Rejection>) -> Response {
@@ -825,6 +860,17 @@ fn arrive<S>(table: view Router<S>, state: view S, req: mut Request, entry: Int)
   match table.entries.at(entry).target {
     Spec(title, version) => { return json_response(openapi(table, title, version)) }
     Counters(counted) => { return server.response(200, "text/plain; version=0.0.4; charset=utf-8", counted.get().render()) }
+    Socket(_) => {
+      // an accepted handshake never gets here as an answer: `upgrades` reads the 101 and the server writes its own
+      let wanted = req.header("upgrade").unwrap_or(String.new())
+      if wanted.to_lower().eq("websocket") {
+        if allowed_socket(table, req) { return server.empty(101) }
+        return server.text(403, "origin not allowed")
+      }
+      var answer = server.text(426, "this is a WebSocket endpoint")
+      server.add_header(answer, "Upgrade", "websocket")
+      return move answer
+    }
     Call(handler) => { return answered(handler(state, req)) }
     Alias(at) => {
       match table.entries.at(at).target {
@@ -1113,6 +1159,7 @@ pub fn openapi<S>(table: view Router<S>, title: view String, version: view Strin
       File(_, _) => { continue }
       Spec(_, _) => { continue }
       Counters(_) => { continue }
+      Socket(_) => { continue }
       _ => {}
     }
     var names = List<String>.new()
@@ -1239,6 +1286,27 @@ impl < S > App<S> {
     }
   }
 
+  // what the Bearer layers of a socket route say of the request (the quota was taken by `upgrades`)
+  fn identify(view self, req: mut Request, entry: Int) -> Bool {
+    let chain = chain_of(self.table.get(), entry)
+    for i in 0..chain.len() {
+      match self.table.get().layers.at(chain.at(i)) {
+        Bearer(verify) => {
+          let token = match req.bearer() {
+            Ok(value) => { move value }
+            Err(_) => { return false }
+          }
+          match verify(self.state, token) {
+            Some(subject) => { req.extensions.insert(String.from("subject"), move subject) }
+            None => { return false }
+          }
+        }
+        _ => {}
+      }
+    }
+    return true
+  }
+
   fn run(view self, req: mut Request, entry: Int) -> Response {
     let next = Next<S> { table: self.table.clone(), chain: chain_of(self.table.get(), entry), entry: entry, at: 0 }
     return step(self.table.get(), self.state, req, next)
@@ -1246,6 +1314,46 @@ impl < S > App<S> {
 }
 
 impl < S > server.Handler for App<S> {
+  fn upgrades(view self, raw: view server.Request) -> Bool {
+    let query = match server.query_pairs(raw) {
+      Ok(pairs) => { move pairs }
+      Err(_) => { return false }
+    }
+    match self.paths.route(raw) {
+      Found(found) => {
+        match self.table.get().entries.at(found.id).target {
+          Socket(_) => {}
+          _ => { return false }
+        }
+        var req = request_of(raw, move query)
+        set_match(req, found, self.table.get().entries.at(found.id).pattern)
+        // anything but 101 is answered again by `handle`, with the refusal of the layer
+        let answer = self.run(req, found.id)
+        return answer.status == 101
+      }
+      _ => { return false }
+    }
+  }
+
+  fn upgraded(view self, raw: view server.Request, socket: mut websocket.Socket) {
+    let query = match server.query_pairs(raw) {
+      Ok(pairs) => { move pairs }
+      Err(_) => { return }
+    }
+    match self.paths.route(raw) {
+      Found(found) => {
+        var req = request_of(raw, move query)
+        set_match(req, found, self.table.get().entries.at(found.id).pattern)
+        if !self.identify(req, found.id) { return }
+        match self.table.get().entries.at(found.id).target {
+          Socket(handler) => { handler(self.state, req, socket) }
+          _ => {}
+        }
+      }
+      _ => {}
+    }
+  }
+
   fn streams(view self, raw: view server.Request) -> Bool {
     if !raw.method.eq("GET") { return false }
     match self.paths.route(raw) {
@@ -1332,6 +1440,11 @@ pub fn serve_until<S>(site: App<S>, port: Int, limits: view server.Config, stop:
     Err(problem) => { print(problem.message); return 1 }
   }
   print("listening on http://127.0.0.1:{port}")
-  let _ = server.serve(listener, Shared.new(move site), limits, stop)
+  serve_listener(listener, move site, limits, stop)
   return 0
+}
+
+/// Serves on a listener the caller opened, as a test does on port 0, until `stop` is requested.
+pub fn serve_listener<S>(listener: view net.TcpListener, site: App<S>, limits: view server.Config, stop: view server.Stop) {
+  let _ = server.serve(listener, Shared.new(move site), limits, stop)
 }

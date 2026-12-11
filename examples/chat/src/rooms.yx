@@ -1,0 +1,72 @@
+// WebSocket routes: an echo, and chat rooms where what one says reaches everyone in the room. Each socket has a
+// thread of its own: it sleeps in `receive` and looks for news from the others between messages.
+import yawl
+import std.websocket
+
+pub struct Said { room: String, line: String }
+
+pub struct Site { log: Locked<List<Said>> }
+
+fn echo(site: view Site, req: view yawl.Request, socket: mut websocket.Socket) {
+  while socket.open() {
+    match socket.receive(500) {
+      Text(message) => { let sent = socket.send_text(message) }
+      Binary(data) => { let sent = socket.send_binary(data) }
+      Timeout => {}
+      Closed(_) => { return }
+    }
+  }
+}
+
+// the lines of `room` said since line `from`, and how far the log goes
+fn news(site: view Site, room: view String, from: Int) -> (List<String>, Int) {
+  return site.log.with(|log| {
+    var lines = List<String>.new()
+    for i in from..log.len() {
+      if log.at(i).room.eq(room) { lines.push(log.at(i).line.clone()) }
+    }
+    return (move lines, log.len())
+  })
+}
+
+fn say(site: view Site, room: view String, line: view String) {
+  // a demonstration keeps what it is told, up to a limit
+  site.log.with(|log| {
+    if log.len() < 10000 { log.push(Said { room: room.clone(), line: line.clone() }) }
+  })
+}
+
+// `/rooms/:room?name=ana`: a newcomer gets what was said before, then what is said from now on
+fn room(site: view Site, req: view yawl.Request, socket: mut websocket.Socket) {
+  let place = match req.param("room") {
+    Ok(value) => { move value }
+    Err(_) => { return }
+  }
+  let name = req.query_param("name").unwrap_or(String.from("guest"))
+  var seen = 0
+  while socket.open() {
+    let (lines, end) = news(site, place, seen)
+    seen = end
+    for i in 0..lines.len() {
+      if !socket.send_text(lines.at(i)) { return }
+    }
+    match socket.receive(100) {
+      Text(message) => {
+        if message.len() > 500 {
+          socket.close(1009, "too long")
+        } else {
+          say(site, place, "{name}: {message}")
+        }
+      }
+      Closed(_) => { return }
+      _ => {}
+    }
+  }
+}
+
+pub fn application() -> yawl.App<Site> {
+  var routes = yawl.router < Site > ()
+  routes.ws("/echo", echo)
+  routes.ws("/rooms/:room", room)
+  return yawl.app(Site { log: Locked.new(List<Said>.new()) }, move routes)
+}
