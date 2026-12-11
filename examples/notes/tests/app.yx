@@ -1,0 +1,28 @@
+import yawl
+import yawl.testing
+import notes
+import std.fs
+import std.text
+
+// one application writes; the next one finds what it left
+fn write(path: view String) {
+  let client = testing.client(notes.application(path).unwrap())
+  let none = List<String>.new()
+  assert(client.send("PUT", "/notes/today", none, "water the plants").status == 204)
+}
+
+test "notes are kept in the file and requests are counted" {
+  let path = String.from("notes-test.kv")
+  let _ = fs.remove_file(path)
+  write(path)
+  let client = testing.client(notes.application(path).unwrap())
+  let kept = client.get("/notes/today")
+  assert(kept.body.eq("water the plants"))
+  assert(client.delete("/notes/today").status == 204)
+  assert(client.get("/notes/today").status == 404)
+  let counters = client.get("/metrics")
+  assert(text.contains(counters.body, "http_requests_total{{method=\"GET\",route=\"/notes/:name\",status=\"404\"}} 1"))
+  assert(text.contains(counters.body, "http_requests_total{{method=\"GET\",route=\"/notes/:name\",status=\"200\"}} 1"))
+  assert(!text.contains(counters.body, "route=\"/metrics\""))
+  let _ = fs.remove_file(path)
+}

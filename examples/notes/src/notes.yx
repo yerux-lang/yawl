@@ -1,0 +1,66 @@
+// Notes that survive a restart (std.kv) and counters for Prometheus.
+import yawl
+import std.json
+import std.kv
+import std.sync
+
+// A lock closure may not touch files, so a semaphore of one permit lets one request write at a time. Reading needs
+// none: every write replaces the file at once.
+pub struct Site { store: kv.Store, writing: sync.Semaphore }
+
+fn failed(problem: view String) -> yawl.Rejection {
+  print("storage: {problem}")
+  return yawl.reject(500, "storage failed")
+}
+
+fn show(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let name = req.param("name")?
+  match kv.get(site.store, name) {
+    Ok(value) => {
+      match move value {
+        Some(text) => { return Ok(yawl.text(text)) }
+        None => { return Err(yawl.reject(404, "no such note")) }
+      }
+    }
+    Err(problem) => { return Err(failed(problem)) }
+  }
+}
+
+fn save(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let name = req.param("name")?
+  let text = req.body.clone()
+  if name.len() > 64 || text.len() > 4096 { return Err(yawl.reject(413, "note too long")) }
+  site.writing.acquire()
+  let saved = kv.set(site.store, name, text)
+  site.writing.release()
+  match saved {
+    Ok(_) => { return Ok(yawl.no_content()) }
+    Err(problem) => { return Err(failed(problem)) }
+  }
+}
+
+fn remove(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let name = req.param("name")?
+  site.writing.acquire()
+  let removed = kv.delete(site.store, name)
+  site.writing.release()
+  match removed {
+    Ok(was) => {
+      if !was { return Err(yawl.reject(404, "no such note")) }
+      return Ok(yawl.no_content())
+    }
+    Err(problem) => { return Err(failed(problem)) }
+  }
+}
+
+pub fn application(path: view String) -> Result<yawl.App<Site>, String> {
+  let store = kv.open(path)?
+  let counted = Shared.new(yawl.metrics())
+  var routes = yawl.router < Site > ()
+  routes.get("/notes/:name", show)
+  routes.put("/notes/:name", save)
+  routes.delete("/notes/:name", remove)
+  routes.layer(yawl.Layer<Site>.Count(counted.clone()))
+  routes.serve_metrics("/metrics", move counted)
+  return Ok(yawl.app(Site { store: move store, writing: sync.semaphore(1) }, move routes))
+}

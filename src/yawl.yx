@@ -428,6 +428,8 @@ impl Operation {
 pub enum Target<S> {
   /// the OpenAPI document of the router, with its title and version
   Spec(String, String),
+  /// what `serve_metrics` registers
+  Counters(Shared<Metrics>),
   Call(shared fn(view S, mut Request) -> Result<Response, Rejection>),
   /// the files of a directory, under the `*file` segment of the route
   Dir(String),
@@ -500,7 +502,60 @@ test "fixed rate window permits requests again after the deadline" {
   assert(longer.retry_after_at(2001) == 2)
 }
 
+/// Request counts and times, by method, route pattern and status. Share one between the layer that counts and the
+/// route that shows them.
+pub struct Metrics { series: Locked<Map<String, Sample>> }
+
+struct Sample { requests: Int, micros: Int }
+
+pub fn metrics() -> Metrics { return Metrics { series: Locked.new(Map<String, Sample>.new()) } }
+
+// a label value of the exposition format
+fn label_value(value: view String) -> String {
+  return value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+}
+
+const SERIES: Int = 2048
+
+impl Metrics {
+  /// Counts one answer. `route` is a pattern such as `/books/:id`, not the path asked for, so the number of series
+  /// stays small; past 2048 of them new ones are dropped.
+  fn record(view self, method: view String, route: view String, status: Int, micros: Int) {
+    let known = if method.eq("GET") || method.eq("HEAD") || method.eq("POST") || method.eq("PUT") || method.eq("PATCH") || method.eq("DELETE") || method.eq("OPTIONS") { method.clone() } else { String.from("other") }
+    let path = label_value(route)
+    let key = "method=\"{known}\",route=\"{path}\",status=\"{status}\""
+    self.series.with(|series| {
+      let at = series.find(key)
+      if at >= 0 {
+        let sample = Sample { requests: series.vals.at(at).requests + 1, micros: series.vals.at(at).micros + micros }
+        series.vals[at] = move sample
+      } else if series.len() < SERIES {
+        series.insert(key.clone(), Sample { requests: 1, micros: micros })
+      }
+    })
+  }
+
+  /// The Prometheus text format.
+  fn render(view self) -> String {
+    return self.series.with(|series| {
+      var out = String.from("# TYPE http_requests_total counter\n")
+      for i in 0..series.len() {
+        let labels = series.keys.at(i).clone()
+        out.push_str("http_requests_total{{{labels}}} {series.vals.at(i).requests}\n")
+      }
+      out.push_str("# TYPE http_request_duration_microseconds_total counter\n")
+      for i in 0..series.len() {
+        let labels = series.keys.at(i).clone()
+        out.push_str("http_request_duration_microseconds_total{{{labels}}} {series.vals.at(i).micros}\n")
+      }
+      return move out
+    })
+  }
+}
+
 pub enum Layer<S> {
+  /// counts the answers; show them with `Router.serve_metrics`
+  Count(Shared<Metrics>),
   /// logs method, path, status and time of every request
   Trace,
   /// 408 instead of an answer that took longer, in milliseconds (the handler is not interrupted)
@@ -629,6 +684,12 @@ impl < S > Router<S> {
   }
 
   /// `GET prefix/..` answers with the files of `folder`.
+  /// GET `pattern` answers the counters of `counted` for Prometheus. Add it after `Layer.Count` to leave the
+  /// scrapes themselves out of the counts.
+  fn serve_metrics(mut self, pattern: view String, counted: Shared<Metrics>) {
+    self.add("GET", pattern, Target<S>.Counters(move counted))
+  }
+
   fn serve_dir(mut self, prefix: view String, folder: view String) {
     self.add("GET", "{prefix}/*file", Target<S>.Dir(folder.clone()))
   }
@@ -763,6 +824,7 @@ fn arrive<S>(table: view Router<S>, state: view S, req: mut Request, entry: Int)
   }
   match table.entries.at(entry).target {
     Spec(title, version) => { return json_response(openapi(table, title, version)) }
+    Counters(counted) => { return server.response(200, "text/plain; version=0.0.4; charset=utf-8", counted.get().render()) }
     Call(handler) => { return answered(handler(state, req)) }
     Alias(at) => {
       match table.entries.at(at).target {
@@ -783,6 +845,14 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
   if next.at >= next.chain.len() { return arrive(table, state, req, next.entry) }
   let rest = following(next)
   match table.layers.at(next.chain.at(next.at)) {
+    Count(counted) => {
+      let started = time.monotonic_ns()
+      let method = req.method.clone()
+      let answer = step(table, state, req, rest)
+      let route = if req.matched.is_empty() { String.from("unmatched") } else { req.matched.clone() }
+      counted.get().record(method, route, answer.status, (time.monotonic_ns() - started) / 1000)
+      return move answer
+    }
     Trace => {
       let started = time.monotonic_ns()
       let answer = step(table, state, req, rest)
@@ -1042,6 +1112,7 @@ pub fn openapi<S>(table: view Router<S>, title: view String, version: view Strin
       Dir(_) => { continue }
       File(_, _) => { continue }
       Spec(_, _) => { continue }
+      Counters(_) => { continue }
       _ => {}
     }
     var names = List<String>.new()

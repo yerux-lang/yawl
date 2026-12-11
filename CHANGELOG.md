@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0
+
+- Metrics: `yawl.metrics()`, `Layer.Count` and `Router.serve_metrics` (Prometheus text).
+- Example `notes`: data kept in a file with `std.kv`, with metrics.
+
 ## 0.5.0
 
 - `yawl.typed`: nested JSON bodies read into your structs (`FromJson`, `nested`, `nested_list`, `typed.body`),

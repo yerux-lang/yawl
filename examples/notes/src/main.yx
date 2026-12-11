@@ -1,0 +1,29 @@
+import yawl
+import yawl.testing
+import notes
+import std.env
+
+fn main() { env.exit(run()) }
+
+// no arguments: one request in process; `serve PORT [FILE]` listens and keeps the notes in FILE
+fn run() -> Int {
+  let args = env.args()
+  var port = 0
+  var path = String.from("notes.kv")
+  if args.len() > 1 {
+    if args.len() < 3 || args.len() > 4 || !args.at(1).eq("serve") || !args.at(2).parse_int(port) || port < 1 || port > 65535 {
+      print("usage: yerux run src/main.yx -- serve PORT [FILE]")
+      return 2
+    }
+    if args.len() == 4 { path = args.at(3).clone() }
+  }
+  let site = match notes.application(path) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem); return 1 }
+  }
+  if port > 0 { return yawl.serve(move site, port) }
+  let client = testing.client(move site)
+  let answer = client.get("/metrics")
+  print(answer.body)
+  return 0
+}

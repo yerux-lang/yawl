@@ -177,6 +177,12 @@ routes.doc(yawl.operation("Add a book").tag("books").field("title", "string").fi
 
 Run `bash check.sh` at the package root to test the library and run the examples.
 
+## Metrics
+
+`yawl.Layer<S>.Count(counted)` counts answers and their time by method, route pattern and status;
+`Router.serve_metrics("/metrics", counted)` shows them in the Prometheus format. `counted` is a
+`Shared.new(yawl.metrics())`. See [examples/notes](examples/notes/), which also keeps its data in a file.
+
 ## Coverage against Axum
 
 Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the Axum examples.
@@ -186,10 +192,10 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 | Routing | methods, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir | `HEAD`/`OPTIONS` helpers, mounting another service, typed paths, trailing-slash redirect |
 | Extractors | path, query (typed and repeated), form, multipart, JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed), bearer, matched path, request id | automatic injection by handler signature (no reflection), private (encrypted) cookies, connection address, raw byte streams |
 | Responses | text, HTML, JSON, NDJSON, status, headers, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
-| Middleware | layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit, gzip, set header, bearer, request id | cancelling a late handler, catch-panic, request decompression, metrics |
+| Middleware | metrics, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit, gzip, set header, bearer, request id | cancelling a late handler, catch-panic, request decompression, latency histograms |
 | State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`), per-extractor custom rejections |
 | Serving | threads, graceful shutdown, in-process test client | TLS, HTTP/2, Unix sockets, WebSockets |
-| Examples | hello, todos, REST API, JWT auth, forms and static site, recipes | database, templates, reverse proxy, OAuth, multipart upload to disk, Prometheus |
+| Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus | SQL database, templates, reverse proxy, OAuth, multipart upload to disk |
 | Docs | this reference | per-topic guides, benchmarks |
 
 ## Streaming and shutdown
