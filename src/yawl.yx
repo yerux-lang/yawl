@@ -1195,12 +1195,19 @@ pub fn openapi<S>(table: view Router<S>, title: view String, version: view Strin
 // ───────────────────────── the application ─────────────────────────
 
 /// A router with its state: a `server.Handler`. State that changes lives in `Locked` or `Atomic` fields.
-pub struct App<S> { state: S, table: Shared<Router<S>>, paths: server.Router }
+pub struct App<S> {
+  state: S,
+  table: Shared<Router<S>>,
+  paths: server.Router,
+  /// open streams and WebSockets, each of which holds a worker
+  held: Atomic<Int>,
+  max_held: Int,
+}
 
 pub fn app<S>(state: S, routes: Router<S>) -> App<S> {
   var paths = server.router()
   for i in 0..routes.entries.len() { paths.add_owned(routes.entries.at(i).method, routes.entries.at(i).pattern, i) }
-  return App<S> { state: move state, table: Shared.new(move routes), paths: move paths }
+  return App<S> { state: move state, table: Shared.new(move routes), paths: move paths, held: Atomic<Int>.new(0), max_held: 48 }
 }
 
 fn request_of(raw: view server.Request, query: List < (String, String) >) -> Request {
@@ -1270,7 +1277,18 @@ fn preflight<S>(table: view Router<S>, entry: Int, req: view Request) -> Option<
   return None
 }
 
+/// The limits `serve` uses: 64 workers, since each open stream or WebSocket holds one, and short keep-alive.
+pub fn config() -> server.Config {
+  var limits = server.config()
+  limits.workers = 64
+  return limits
+}
+
 impl < S > App<S> {
+  /// How many streams and WebSockets may be open at once (48): keep it below the server's workers, so that
+  /// ordinary requests are still answered. One more gets 503, or is closed with 1013.
+  fn limit_open(mut self, count: Int) { self.max_held = count }
+
   // the route of a request that asks, before calling, whether it may
   fn asked_about(view self, raw: view server.Request) -> Option<Int> {
     if !raw.method.eq("OPTIONS") || server.header(raw, "origin").is_none() { return None }
@@ -1346,7 +1364,14 @@ impl < S > server.Handler for App<S> {
         set_match(req, found, self.table.get().entries.at(found.id).pattern)
         if !self.identify(req, found.id) { return }
         match self.table.get().entries.at(found.id).target {
-          Socket(handler) => { handler(self.state, req, socket) }
+          Socket(handler) => {
+            if self.held.add(1) >= self.max_held {
+              socket.close(1013, "busy")
+            } else {
+              handler(self.state, req, socket)
+            }
+            let before = self.held.add(-1)
+          }
           _ => {}
         }
       }
@@ -1382,7 +1407,14 @@ impl < S > server.Handler for App<S> {
         var req = request_of(raw, move query)
         set_match(req, found, entry.pattern)
         match entry.target {
-          Stream(handler) => { handler(self.state, req, out) }
+          Stream(handler) => {
+            if self.held.add(1) >= self.max_held {
+              if out.start(503, "text/plain; charset=utf-8") { let _ = out.send("busy") }
+            } else {
+              handler(self.state, req, out)
+            }
+            let before = self.held.add(-1)
+          }
           _ => { let _ = out.start(404, "text/plain") }
         }
       }
@@ -1422,7 +1454,7 @@ impl < S > server.Handler for App<S> {
 
 /// Serves on 127.0.0.1 until the process is stopped; the exit code.
 pub fn serve<S>(site: App<S>, port: Int) -> Int {
-  return serve_with(move site, port, server.config())
+  return serve_with(move site, port, config())
 }
 
 pub fn serve_with<S>(site: App<S>, port: Int, limits: server.Config) -> Int {

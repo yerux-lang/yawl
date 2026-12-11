@@ -205,7 +205,9 @@ refused with 403 (a browser sends your cookies with its WebSocket); `allow_socke
 accept. Browsers cannot set `Authorization` on a WebSocket: for them, check a signed cookie in the handler or a
 token in the first message. A request that is not a handshake gets 426.
 
-Each open socket occupies one of the server's workers. Test with `websocket.connect` against
+Each open socket or stream occupies one of the server's workers. `yawl.serve` starts 64 of them (`yawl.config()`)
+and lets 48 be held (`limit_open`), so that ordinary requests are still answered: one more socket is closed with
+1013, one more stream gets 503. With `serve_with` or your own listener, keep that limit below `workers`. Test with `websocket.connect` against
 `yawl.serve_listener` on port 0, as [examples/chat](examples/chat/) does; the in-process client only sees the
 answer to the handshake. Needs a Yerux release with `std.websocket` (after 2.0.0).
 

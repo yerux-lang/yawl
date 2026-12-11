@@ -68,3 +68,31 @@ test "without a handshake the route asks for one" {
   let answer = client.get("/echo")
   assert(answer.status == 426)
 }
+
+fn crowd(port: Int, stop: server.Stop) -> Int {
+  let address = net.address("127.0.0.1", port).unwrap()
+  let none = List<String>.new()
+  var first = websocket.connect(address, "/echo", none, 3000).unwrap()
+  assert(first.send_text("in"))
+  let back = said(first)
+  assert(back.eq("in"))
+  var second = websocket.connect(address, "/echo", none, 3000).unwrap()
+  let turned_away = said(second)
+  assert(turned_away.eq("closed 1013"))
+  stop.request()
+  return 0
+}
+
+test "sockets past the limit are turned away" {
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  var site = rooms.application()
+  site.limit_open(1)
+  scope {
+    let theirs = stop.share()
+    let visitor = spawn move { return crowd(port, move theirs) }
+    yawl.serve_listener(listener, move site, yawl.config(), stop)
+    assert(visitor.join().unwrap() == 0)
+  }
+}

@@ -4,6 +4,8 @@
 
 - WebSocket routes: `Router.ws`, `Router.allow_socket_origin`; `Bearer` and `Rate` guard the handshake.
 - `yawl.serve_listener` serves on a listener the caller opened.
+- `yawl.serve` now starts 64 workers (`yawl.config()`), and open sockets and streams are limited to 48
+  (`App.limit_open`), so they cannot take every worker.
 - Example `chat` (echo and rooms).
 
 ## 0.6.0
