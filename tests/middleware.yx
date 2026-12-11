@@ -98,3 +98,36 @@ test "static files are served and nothing outside their folder" {
   assert(client.get("/public/../middleware.yx").status != 200)
   assert(client.get("/public/%2e%2e/middleware.yx").status != 200)
 }
+
+test "metrics keep a latency histogram" {
+  let counted = yawl.metrics()
+  counted.record("GET", "/a", 200, 700)
+  counted.record("GET", "/a", 200, 20000)
+  counted.record("GET", "/a", 200, 9000000)
+  let shown = counted.render()
+  let labels = "method=\"GET\",route=\"/a\",status=\"200\""
+  assert(text.contains(shown, "http_request_duration_seconds_bucket{{{labels},le=\"0.001000\"}} 1"))
+  assert(text.contains(shown, "http_request_duration_seconds_bucket{{{labels},le=\"0.010000\"}} 1"))
+  assert(text.contains(shown, "http_request_duration_seconds_bucket{{{labels},le=\"0.050000\"}} 2"))
+  assert(text.contains(shown, "http_request_duration_seconds_bucket{{{labels},le=\"5.000000\"}} 2"))
+  assert(text.contains(shown, "http_request_duration_seconds_bucket{{{labels},le=\"+Inf\"}} 3"))
+  assert(text.contains(shown, "http_request_duration_seconds_sum{{{labels}}} 9.020700"))
+  assert(text.contains(shown, "http_request_duration_seconds_count{{{labels}}} 3"))
+}
+
+fn plain(site: view Nothing, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("hello"))
+}
+
+struct Nothing {}
+
+test "HEAD answers as GET does, and a wrong method says which are allowed" {
+  var routes = yawl.router < Nothing > ()
+  routes.get("/", plain)
+  let client = testing.client(yawl.app(Nothing {}, move routes))
+  let none = List<String>.new()
+  assert(client.send("HEAD", "/", none, "").status == 200)
+  let refused = client.send("DELETE", "/", none, "")
+  assert(refused.status == 405)
+  assert(testing.header(refused, "Allow").starts_with("GET"))
+}

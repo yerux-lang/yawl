@@ -9,6 +9,7 @@ Each recipe is a whole program with its test: copy it into `src/main.yx` of the 
 - [Sign-in with a signed cookie](#sign-in-with-a-signed-cookie)
 - [Calls from a browser: CORS and a rate limit](#calls-from-a-browser-cors-and-a-rate-limit)
 - [Server-sent events](#server-sent-events)
+- [Metrics for Prometheus](#metrics-for-prometheus)
 - [WebSocket](#websocket)
 
 ## Path and query parameters
@@ -216,6 +217,42 @@ test "the third request waits" {
   assert(testing.header(first, "Access-Control-Allow-Origin").eq("https://app.example"))
   assert(client.get("/data").status == 200)
   assert(client.get("/data").status == 429)
+}
+
+fn main() { let _ = yawl.serve(application(), 3000) }
+```
+
+## Metrics for Prometheus
+
+Counts and a latency histogram by method, route pattern and status. In Prometheus,
+`histogram_quantile(0.99, rate(http_request_duration_seconds_bucket[5m]))` is the 99th percentile.
+
+```yerux
+import yawl
+import yawl.testing
+import std.text
+
+struct Site {}
+
+fn hello(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("hello"))
+}
+
+fn application() -> yawl.App<Site> {
+  let counted = Shared.new(yawl.metrics())
+  var routes = yawl.router<Site>()
+  routes.get("/hello", hello)
+  routes.route_layer(yawl.Layer<Site>.Count(counted.clone()))   // the routes added so far
+  routes.serve_metrics("/metrics", move counted)                // keep it away from the public
+  return yawl.app(Site {}, move routes)
+}
+
+test "answers are counted" {
+  let client = testing.client(application())
+  assert(client.get("/hello").status == 200)
+  let shown = client.get("/metrics")
+  assert(text.contains(shown.body, "http_requests_total{{method=\"GET\",route=\"/hello\",status=\"200\"}} 1"))
+  assert(text.contains(shown.body, "http_request_duration_seconds_count"))
 }
 
 fn main() { let _ = yawl.serve(application(), 3000) }

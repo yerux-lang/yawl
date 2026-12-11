@@ -188,6 +188,17 @@ Run `bash check.sh` at the package root to test the library and run the examples
 `Router.serve_metrics("/metrics", counted)` shows them in the Prometheus format. `counted` is a
 `Shared.new(yawl.metrics())`. See [examples/notes](examples/notes/), which also keeps its data in a file.
 
+Each method, route and status has a count (`http_requests_total`), the time spent
+(`http_request_duration_microseconds_total`) and a latency histogram (`http_request_duration_seconds`, with buckets
+at 1, 5, 10, 50, 100 and 500 ms, 1 and 5 s), so `histogram_quantile` gives percentiles.
+
+`HEAD` is answered by the `GET` route, without a body, and a wrong method gets 405 with `Allow`.
+
+## Panics
+
+A handler should answer errors, not panic. With Yerux 2.1.0 a panic ends the worker that ran it, which is not
+replaced, and can end the process; the language fixes both after that release.
+
 ## WebSocket
 
 ```
@@ -222,10 +233,10 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 
 | Area | Covered | Pending or not possible yet |
 |---|---|---|
-| Routing | methods, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir | `HEAD`/`OPTIONS` helpers, mounting another service, typed paths, trailing-slash redirect |
+| Routing | methods, `HEAD` for `GET` routes, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir | `OPTIONS` helpers, mounting another service, typed paths, trailing-slash redirect |
 | Extractors | path, query (typed and repeated), form, multipart, JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed), bearer, matched path, request id | automatic injection by handler signature (no reflection), private (encrypted) cookies, connection address, raw byte streams |
 | Responses | text, HTML, JSON, NDJSON, status, headers, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
-| Middleware | metrics, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit, gzip, set header, bearer, request id | cancelling a late handler, catch-panic, request decompression, latency histograms |
+| Middleware | metrics with latency histograms, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit, gzip, set header, bearer, request id | cancelling a late handler, catch-panic, request decompression |
 | State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`), per-extractor custom rejections |
 | Serving | WebSocket routes, threads, graceful shutdown, in-process test client | TLS, HTTP/2, Unix sockets, WebSocket subprotocols and extensions |
 | Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat | SQL database, templates, reverse proxy, OAuth, multipart upload to disk |

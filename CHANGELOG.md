@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+
+- Metrics have a latency histogram, `http_request_duration_seconds`.
+- Documented and tested: `HEAD` on `GET` routes and 405 with `Allow`.
+
 ## 0.7.0
 
 Needs Yerux 2.1.0 or newer (`std.websocket`).
