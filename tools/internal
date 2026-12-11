@@ -1,0 +1,15 @@
+# public only so that the modules of the library can call them, or for its own tests: not part of the API
+: Router\.fn add\(
+: Router\.fn apply_buffered_layer\(
+: App\.fn asked_about\(
+: App\.fn identify\(
+: App\.fn run\(
+: Metrics\.fn record\(
+: Metrics\.fn render\(
+: RateLimit\.fn allow_at\(
+: RateLimit\.fn retry_after_at\(
+: Fields\.fn path_of\(
+: Client\.fn with_type\(
+: Target\.
+: enum Target$
+: struct Entry$

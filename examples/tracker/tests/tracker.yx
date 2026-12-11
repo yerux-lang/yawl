@@ -1,0 +1,77 @@
+import yawl
+import yawl.testing
+import tracker
+import std.fs
+import std.http.server
+import std.text
+
+fn site() -> testing.Client<tracker.State> {
+  let made = fs.create_dir_all("uploads")
+  var accounts = List < (String, String) >.new()
+  accounts.push((String.from("ana"), String.from("correct horse")))
+  accounts.push((String.from("bo"), String.from("battery staple")))
+  return testing.client(tracker.application("uploads", "a test secret of at least thirty-two bytes", accounts).unwrap())
+}
+
+fn with(first: view String, second: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push(first.clone())
+  if !second.is_empty() { out.push(second.clone()) }
+  return move out
+}
+
+// the Cookie line of a signed-in visitor
+fn enter(client: view testing.Client<tracker.State>, name: view String, password: view String) -> String {
+  let answer = client.send("POST", "/session", with("Content-Type: application/json", ""), "{{\"name\":\"{name}\",\"password\":\"{password}\"}}")
+  assert(answer.status == 204)
+  let cookie = testing.header(answer, "Set-Cookie")
+  return String.from("Cookie: {cookie.slice(0, cookie.find(";"))}")
+}
+
+fn send(client: view testing.Client<tracker.State>, method: view String, target: view String, cookie: view String, body: view String) -> server.Response {
+  return client.send(method, target, with(cookie, "Content-Type: application/json"), body)
+}
+
+test "issues are opened, filtered, commented and closed by who may" {
+  let client = site()
+  let wrong = client.send("POST", "/session", with("Content-Type: application/json", ""), "{{\"name\":\"ana\",\"password\":\"nope\"}}")
+  assert(wrong.status == 401)
+  let ana = enter(client, "ana", "correct horse")
+  let bo = enter(client, "bo", "battery staple")
+  let anonymous = client.send("POST", "/issues", with("Content-Type: application/json", ""), "{{\"title\":\"x\"}}")
+  assert(anonymous.status == 401)
+  let bad = send(client, "POST", "/issues", ana, "{{\"title\":\" \",\"labels\":\"no\"}}")
+  assert(bad.status == 422 && text.contains(bad.body, "title") && text.contains(bad.body, "labels"))
+  let opened = send(client, "POST", "/issues", ana, "{{\"title\":\"Crash on start\",\"labels\":[\"bug\"]}}")
+  assert(opened.status == 201 && testing.header(opened, "Location").eq("/issues/1"))
+  assert(send(client, "POST", "/issues", bo, "{{\"title\":\"Dark mode\"}}").status == 201)
+  assert(send(client, "POST", "/issues/1/comments", bo, "{{\"text\":\"Same here\"}}").status == 201)
+  assert(send(client, "POST", "/issues/1/close", bo, "").status == 403)
+  assert(send(client, "POST", "/issues/1/close", ana, "").status == 204)
+  let open = client.get("/issues?open=true")
+  assert(text.contains(open.body, "\"total\":1") && text.contains(open.body, "Dark mode"))
+  let bugs = client.get("/issues?label=bug")
+  assert(text.contains(bugs.body, "\"total\":1") && text.contains(bugs.body, "\"comments\":1"))
+  assert(client.get("/issues?limit=0").status == 422)
+  assert(client.get("/issues/9").status == 404)
+}
+
+test "attachments stay in their folder, other sites are refused, signing out ends the session" {
+  let client = site()
+  let ana = enter(client, "ana", "correct horse")
+  assert(send(client, "POST", "/issues", ana, "{{\"title\":\"Log attached\"}}").status == 201)
+  var headers = with(ana, "Content-Type: multipart/form-data; boundary=xyz")
+  let upload = "--xyz\r\nContent-Disposition: form-data; name=\"file\"; filename=\"trace.log\"\r\n\r\nboom\r\n--xyz--\r\n"
+  assert(client.send("POST", "/issues/1/files", headers, upload).status == 201)
+  assert(client.get("/issues/1/files/trace.log").body.eq("boom"))
+  let sneaky = "--xyz\r\nContent-Disposition: form-data; name=\"file\"; filename=\"..\"\r\n\r\nboom\r\n--xyz--\r\n"
+  assert(client.send("POST", "/issues/1/files", headers, sneaky).status == 422)
+  headers.push(String.from("Origin: https://evil.example"))
+  assert(client.send("POST", "/issues/1/files", headers, upload).status == 403)
+  assert(send(client, "DELETE", "/session", ana, "").status == 204)
+  assert(send(client, "POST", "/issues", ana, "{{\"title\":\"x\"}}").status == 401)
+  let counters = client.get("/metrics")
+  assert(text.contains(counters.body, "route=\"/issues/:id/files\""))
+  let spec = client.get("/openapi.json")
+  assert(text.contains(spec.body, "/session"))
+}

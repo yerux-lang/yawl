@@ -1,0 +1,29 @@
+# Migrating to 1.0
+
+From 0.9.1 there is nothing to change. From an earlier 0.x, no public function, method or type has been removed or
+had its signature changed since 0.1.0; what follows is behaviour that changed on the way.
+
+## Before anything
+
+Use Yerux 2.1.2 or newer. Older releases have problems a server notices: with 2.1.0 a handler that panics can end
+the process and idle connections can hold every worker; 2.1.1 gives about a third of the throughput under load.
+
+## Changes of behaviour
+
+| Since | What changed | What to do |
+|---|---|---|
+| 0.2 | CORS preflights are validated; rate-limited answers carry `Retry-After` | list the origins, methods and headers you accept |
+| 0.2 | `nest` ignores a trailing slash in the prefix | nothing |
+| 0.7 | `yawl.serve` starts 64 workers, and open streams and WebSockets are limited to 48 | if you need more, use `serve_with` and `App.limit_open` |
+| 0.9.1 | `Layer.SameOrigin` and WebSocket upgrades refuse duplicate or contradictory origin metadata | nothing for a browser |
+
+## New enum variants
+
+`Layer` gained variants (`Bearer`, `RequestId`, `MapResponse`, `Count`, `SameOrigin`). Only code that matches on
+every variant of it notices.
+
+## Worth adopting
+
+- `Layer.SameOrigin` on routes that trust a cookie.
+- `Layer.Count` and `serve_metrics`: latency histograms.
+- The sessions of `std.http.server` ([cookbook](COOKBOOK.md#server-side-sessions-and-csrf)).

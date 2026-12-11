@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0 (not released)
+
+- API stability policy ([docs/STABILITY.md](docs/STABILITY.md)), with the surface in `docs/API.txt` checked by
+  `check.sh`, and a [migration guide](docs/MIGRATION.md).
+- Example `tracker`: a whole service.
+- Published benchmarks ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
+
 ## 0.9.1
 
 - Reject duplicate WebSocket Origin fields and enforce acceptable origins before running upgrade middleware.

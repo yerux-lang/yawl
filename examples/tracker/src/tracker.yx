@@ -1,0 +1,365 @@
+// An issue tracker API, with what a real service needs: sign-in with password hashes and server-side sessions,
+// protection against cross-site requests, typed and validated JSON, pagination, attachments written to disk, a
+// stream of changes, metrics, a rate limit on sign-in and an OpenAPI document.
+import yawl
+import yawl.typed
+import std.crypto
+import std.fs
+import std.http.server
+import std.io
+import std.json
+import std.path
+import std.time
+import std.validation
+
+pub struct Comment { author: String, text: String }
+
+pub struct Issue { id: Int, title: String, body: String, open: Bool, author: String, labels: List<String>, comments: List<Comment>, files: List<String> }
+
+derive Clone for Comment
+derive Clone for Issue
+
+struct Store { issues: List<Issue>, last: Int, changes: List<String> }
+
+struct Account { name: String, hash: String }
+
+pub struct State {
+  store: Locked<Store>,
+  accounts: List<Account>,
+  sessions: server.SessionStore,
+  /// the folder attachments are written to
+  uploads: String,
+}
+
+// ── what a request carries ──
+
+struct Credentials { name: String, password: String }
+
+struct Filter { open: Option<Bool>, label: Option<String>, limit: Option<Int>, offset: Option<Int> }
+
+struct NewComment { text: String }
+
+derive FromForm for Credentials
+derive FromForm for Filter
+derive FromForm for NewComment
+
+struct NewIssue { title: String, body: String, labels: List<String> }
+
+impl typed.FromJson for NewIssue {
+  fn read(mut self, fields: mut typed.Fields) {
+    self.title = fields.text("title")
+    if fields.has("body") { self.body = fields.text("body") }
+    if fields.has("labels") { self.labels = fields.texts("labels") }
+    let title = self.title.trim().len()
+    if title < 1 || title > 120 { fields.refuse("title", "needs 1 to 120 bytes") }
+    if self.body.len() > 4000 { fields.refuse("body", "is at most 4000 bytes") }
+    if self.labels.len() > 5 { fields.refuse("labels", "are at most 5") }
+  }
+}
+
+// ── who is asking ──
+
+// the name the session of the request signed in with
+fn signed_in(state: view State, req: view yawl.Request) -> Result<String, yawl.Rejection> {
+  let raw = req.raw()
+  match state.sessions.id(raw) {
+    Some(id) => {
+      match state.sessions.get(id, "user") {
+        Some(user) => { return Ok(move user) }
+        None => {}
+      }
+    }
+    None => {}
+  }
+  return Err(yawl.reject_json(401, "sign in first"))
+}
+
+fn sign_in(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let sent = Credentials.from_form(req.json_fields()?)?
+  var hash = String.new()
+  for i in 0..state.accounts.len() {
+    if state.accounts.at(i).name.eq(sent.name) { hash = state.accounts.at(i).hash.clone() }
+  }
+  if hash.is_empty() || !crypto.verify_password(sent.password, hash) {
+    return Err(yawl.reject_json(401, "wrong name or password"))
+  }
+  var answer = yawl.no_content()
+  // a new session, never the one the visitor arrived with
+  match state.sessions.create(answer) {
+    Some(id) => { let kept = state.sessions.set(id, "user", sent.name) }
+    None => { return Err(yawl.reject_json(503, "too many sessions")) }
+  }
+  return Ok(move answer)
+}
+
+fn sign_out(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var answer = yawl.no_content()
+  let raw = req.raw()
+  match state.sessions.id(raw) {
+    Some(id) => { state.sessions.destroy(id, answer) }
+    None => {}
+  }
+  return Ok(move answer)
+}
+
+// ── issues ──
+
+fn strings(values: view List<String>) -> json.Value {
+  var out = List<json.Value>.new()
+  for i in 0..values.len() { out.push(json.Value.Str(values.at(i).clone())) }
+  return json.Value.Arr(move out)
+}
+
+fn summary(issue: view Issue) -> json.Value {
+  var out = json.record()
+  out.put_int("id", issue.id)
+  out.put_str("title", issue.title)
+  out.put_bool("open", issue.open)
+  out.put_str("author", issue.author)
+  out.put("labels", strings(issue.labels))
+  out.put_int("comments", issue.comments.len())
+  return out.value()
+}
+
+fn detail(issue: view Issue) -> json.Value {
+  var comments = List<json.Value>.new()
+  for i in 0..issue.comments.len() {
+    var one = json.record()
+    one.put_str("author", issue.comments.at(i).author)
+    one.put_str("text", issue.comments.at(i).text)
+    comments.push(one.value())
+  }
+  var out = json.record()
+  out.put_int("id", issue.id)
+  out.put_str("title", issue.title)
+  out.put_str("body", issue.body)
+  out.put_bool("open", issue.open)
+  out.put_str("author", issue.author)
+  out.put("labels", strings(issue.labels))
+  out.put("comments", json.Value.Arr(move comments))
+  out.put("files", strings(issue.files))
+  return out.value()
+}
+
+fn position(store: view Store, id: Int) -> Int {
+  for i in 0..store.issues.len() {
+    if store.issues.at(i).id == id { return i }
+  }
+  return -1
+}
+
+fn missing() -> yawl.Rejection { return yawl.reject_json(404, "no such issue") }
+
+fn found(state: view State, id: Int) -> Result<Issue, yawl.Rejection> {
+  let issue = state.store.with(|store| {
+    let at = position(store, id)
+    if at < 0 { return Option<Issue>.None }
+    return Some(store.issues.at(at).clone())
+  })
+  if issue.is_none() { return Err(missing()) }
+  return Ok(issue.unwrap())
+}
+
+fn list(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let filter = Filter.from_form(req.query)?
+  let offset = filter.offset.unwrap_or(0)
+  let limit = filter.limit.unwrap_or(20)
+  if offset < 0 || limit < 1 || limit > 100 { return Err(yawl.reject_json(422, "limit is 1 to 100 and offset is not negative")) }
+  var label = String.new()
+  match filter.label {
+    Some(value) => { label = value.clone() }
+    None => {}
+  }
+  var wanted = -1
+  match filter.open {
+    Some(value) => { wanted = if value { 1 } else { 0 } }
+    None => {}
+  }
+  let page = state.store.with(|store| {
+    var items = List<json.Value>.new()
+    var total = 0
+    for i in 0..store.issues.len() {
+      if wanted >= 0 && store.issues.at(i).open != (wanted == 1) { continue }
+      if !label.is_empty() && !store.issues.at(i).labels.contains(label) { continue }
+      if total >= offset && items.len() < limit { items.push(summary(store.issues.at(i))) }
+      total = total + 1
+    }
+    var out = json.record()
+    out.put_int("total", total)
+    out.put("items", json.Value.Arr(move items))
+    return out.value()
+  })
+  return Ok(yawl.json_response(page))
+}
+
+fn show(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let issue = found(state, req.param_int("id")?)?
+  return Ok(yawl.json_response(detail(issue)))
+}
+
+fn create(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let user = signed_in(state, req)?
+  var sent = NewIssue { title: String.new(), body: String.new(), labels: List<String>.new() }
+  typed.body(req, sent)?
+  var issue = Issue {
+    id: 0,
+    title: String.from(sent.title.trim()),
+    body: sent.body.clone(),
+    open: true,
+    author: move user,
+    labels: sent.labels.clone(),
+    comments: List<Comment>.new(),
+    files: List<String>.new(),
+  }
+  let id = state.store.with(|store| {
+    if store.issues.len() >= 1000 { return 0 }
+    store.last = store.last + 1
+    var kept = issue.clone()
+    kept.id = store.last
+    store.issues.push(move kept)
+    store.changes.push("opened {store.last}")
+    return store.last
+  })
+  if id == 0 { return Err(yawl.reject_json(507, "the tracker is full")) }
+  issue.id = id
+  return Ok(yawl.created("/issues/{id}", detail(issue)))
+}
+
+fn comment(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let user = signed_in(state, req)?
+  let id = req.param_int("id")?
+  let sent = NewComment.from_form(req.json_fields()?)?
+  if sent.text.trim().is_empty() || sent.text.len() > 2000 { return Err(yawl.reject_json(422, "text needs 1 to 2000 bytes")) }
+  let added = state.store.with(|store| {
+    let at = position(store, id)
+    if at < 0 || store.issues.at(at).comments.len() >= 200 { return false }
+    store.issues[at].comments.push(Comment { author: user.clone(), text: sent.text.clone() })
+    store.changes.push("commented {id}")
+    return true
+  })
+  if !added { return Err(missing()) }
+  return Ok(yawl.empty(201))
+}
+
+fn close(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let user = signed_in(state, req)?
+  let id = req.param_int("id")?
+  let issue = found(state, id)?
+  if !issue.author.eq(user) { return Err(yawl.reject_json(403, "only its author closes an issue")) }
+  state.store.with(|store| {
+    let at = position(store, id)
+    if at >= 0 {
+      store.issues[at].open = false
+      store.changes.push("closed {id}")
+    }
+  })
+  return Ok(yawl.no_content())
+}
+
+// ── attachments ──
+
+// a name that stays inside the folder: letters, digits, dot, dash and underscore, not starting with a dot
+fn safe_name(name: view String) -> Bool {
+  if name.is_empty() || name.len() > 64 || name.starts_with(".") { return false }
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    if !(b == 45 || b == 46 || b == 95 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) { return false }
+  }
+  return true
+}
+
+fn attach(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let user = signed_in(state, req)?
+  let issue = found(state, req.param_int("id")?)?
+  if !issue.author.eq(user) { return Err(yawl.reject_json(403, "only its author attaches files")) }
+  let parts = req.multipart()?
+  if parts.len() != 1 || !safe_name(parts.at(0).filename) || issue.files.len() >= 5 {
+    return Err(yawl.reject_json(422, "send one file with a plain name; an issue holds 5"))
+  }
+  let name = parts.at(0).filename.clone()
+  let target = path.join(state.uploads, "{issue.id}-{name}")
+  if fs.write(target, parts.at(0).data).is_err() { return Err(yawl.reject_json(500, "the file was not kept")) }
+  state.store.with(|store| {
+    let at = position(store, issue.id)
+    if at >= 0 && !store.issues.at(at).files.contains(name) { store.issues[at].files.push(name.clone()) }
+  })
+  return Ok(yawl.empty(201))
+}
+
+fn download(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let issue = found(state, req.param_int("id")?)?
+  let name = req.param("name")?
+  if !issue.files.contains(name) { return Err(yawl.reject_json(404, "no such file")) }
+  let target = path.join(state.uploads, "{issue.id}-{name}")
+  match fs.read_to_string_limit(target, 1048576) {
+    Ok(data) => { return Ok(yawl.attachment(name, "application/octet-stream", data)) }
+    Err(_) => { return Err(yawl.reject_json(404, "no such file")) }
+  }
+}
+
+// ── the stream of changes ──
+
+// "opened 3", "closed 3": what happened since the client connected, for a minute
+fn events(state: view State, req: view yawl.Request, out: mut server.Stream) {
+  if !out.start(200, "text/event-stream") { return }
+  var seen = state.store.with(|store| store.changes.len())
+  for tick in 0..600 {
+    let fresh = state.store.with(|store| {
+      var lines = List<String>.new()
+      for i in seen..store.changes.len() { lines.push(store.changes.at(i).clone()) }
+      return move lines
+    })
+    seen = seen + fresh.len()
+    for i in 0..fresh.len() {
+      if !out.event("change", fresh.at(i)) { return }
+    }
+    if !out.open() { return }
+    time.sleep(time.millis(100))
+  }
+}
+
+// ── the application ──
+
+/// `uploads` is an existing folder, `key` 32 bytes or more of secret, `accounts` pairs of name and password.
+pub fn application(uploads: view String, key: view String, accounts: view List < (String, String) >) -> Result<yawl.App<State>, String> {
+  var known = List<Account>.new()
+  for i in 0..accounts.len() {
+    match crypto.hash_password(accounts.at(i).1) {
+      Ok(hash) => { known.push(Account { name: accounts.at(i).0.clone(), hash: move hash }) }
+      Err(_) => { return Err("no source of randomness") }
+    }
+  }
+  let config = server.session_config()
+  let sessions = server.session_store(key, config)?
+  let counted = Shared.new(yawl.metrics())
+
+  var entry = yawl.router < State > ()
+  entry.post("/session", sign_in)
+  entry.doc(yawl.operation("Sign in").tag("session").field("name", "string").field("password", "string").returns(204, "Signed in"))
+  // ten attempts a minute, for everyone together
+  let attempts = Shared.new(yawl.rate_limit(10, 60000))
+  entry.route_layer(yawl.Layer<State>.Rate(move attempts))
+
+  var routes = yawl.router < State > ()
+  routes.delete("/session", sign_out)
+  routes.get("/issues", list)
+  routes.doc(yawl.operation("List issues").tag("issues").query("open", "boolean").query("label", "string").query("limit", "integer").query("offset", "integer"))
+  routes.post("/issues", create)
+  routes.doc(yawl.operation("Open an issue").tag("issues").field("title", "string").optional_field("body", "string").returns(201, "Created"))
+  routes.get("/issues/:id", show)
+  routes.post("/issues/:id/comments", comment)
+  routes.post("/issues/:id/close", close)
+  routes.post("/issues/:id/files", attach)
+  routes.get("/issues/:id/files/:name", download)
+  routes.get_stream("/changes", events)
+  routes.merge(move entry)
+  routes.route_layer(yawl.Layer<State>.Count(counted.clone()))
+  routes.serve_metrics("/metrics", move counted)
+  routes.serve_openapi("/openapi.json", "Tracker", "1.0")
+  routes.layer(yawl.Layer<State>.SameOrigin(List<String>.new()))
+  routes.layer(yawl.Layer<State>.BodyLimit(1048576))
+  routes.layer(yawl.Layer<State>.RequestId)
+
+  let store = Store { issues: List<Issue>.new(), last: 0, changes: List<String>.new() }
+  return Ok(yawl.app(State { store: Locked.new(move store), accounts: move known, sessions: move sessions, uploads: uploads.clone() }, move routes))
+}

@@ -144,9 +144,8 @@ cannot capture, so Yawl cannot build arguments from a handler's signature.
 
 ## Performance and TLS
 
-`bench/` measures requests through the router in process (`yerux build src/main.yx -o bench && ./bench`). On a
-12-thread Linux x86-64 desktop, one thread and the C backend: about 177 000 plain requests per second, and
-66 000 with a path parameter, a JSON body and three layers. Sockets are not included.
+In process, one thread and the C backend answer about 268 000 plain requests per second; over loopback with 64
+kept connections, about 170 000. Conditions and the other cases are in [benchmarks](docs/BENCHMARKS.md).
 
 Yerux's standard library has no TLS, so Yawl does not serve HTTPS: put a reverse proxy in front.
 
@@ -167,9 +166,9 @@ routes.doc(yawl.operation("Add a book").tag("books").field("title", "string").fi
 ## Learn
 
 [Getting started](docs/GETTING_STARTED.md) goes from nothing to a tested JSON API; the [cookbook](docs/COOKBOOK.md)
-has whole programs for the usual needs. Benchmarks over real sockets are in [bench/](bench/README.md).
+has whole programs for the usual needs. Measured figures are in [benchmarks](docs/BENCHMARKS.md).
 
-## Five-minute tour
+For a whole service, read [examples/tracker](examples/tracker/): sessions, CSRF protection, typed JSON,\nattachments, a stream of changes, metrics and OpenAPI. What may change between releases is said in\n[API stability](docs/STABILITY.md); coming from an older version, see the [migration guide](docs/MIGRATION.md).\n\n## Five-minute tour
 
 1. In [hello](examples/hello/), run `yerux run` to call a typed route in process.
 2. In [todos](examples/todos/), run `yerux run` to create and list tasks in shared state.
@@ -239,8 +238,8 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 | Middleware | metrics with latency histograms, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit, gzip, set header, bearer, request id, CSRF protection (`SameOrigin`), server-side sessions (from `std.http.server`) | cancelling a late handler, catch-panic, request decompression |
 | State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`), per-extractor custom rejections |
 | Serving | WebSocket routes, threads, graceful shutdown, in-process test client | TLS, HTTP/2, Unix sockets, WebSocket subprotocols and extensions |
-| Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat | SQL database, templates, reverse proxy, OAuth, multipart upload to disk |
-| Docs | this reference, getting started, cookbook, benchmarks | per-topic guides |
+| Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat, issue tracker with uploads to disk | SQL database, templates, reverse proxy, OAuth |
+| Docs | this reference, getting started, cookbook, benchmarks, API stability, migration | per-topic guides |
 
 ## Streaming and shutdown
 

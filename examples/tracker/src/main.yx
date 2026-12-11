@@ -1,0 +1,26 @@
+// `yerux run` walks through the API in the process; `yerux run -- serve 3000` listens on 127.0.0.1, with the
+// account ana / change-me: replace it, and the key, before using this for anything.
+import yawl
+import yawl.testing
+import tracker
+import std.env
+import std.fs
+
+fn main() {
+  let args = env.args()
+  let made = fs.create_dir_all("uploads")
+  var accounts = List < (String, String) >.new()
+  accounts.push((String.from("ana"), String.from("change-me")))
+  match tracker.application("uploads", "replace this with a secret of 32 bytes or more", accounts) {
+    Ok(site) => {
+      var port = 0
+      if args.len() >= 3 && args.at(1).eq("serve") && args.at(2).parse_int(port) {
+        env.exit(yawl.serve(move site, port))
+      } else {
+        let client = testing.client(move site)
+        print(client.get("/issues").body)
+      }
+    }
+    Err(problem) => { print(problem) }
+  }
+}
