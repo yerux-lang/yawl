@@ -4,12 +4,11 @@ Yawl is a typed HTTP router over `std.http.server`. It builds its route table on
 
 ## Installation
 
-Use Yerux 2.1.0 or newer: it has `std.websocket`. Clone Yawl beside your app,
-add this path dependency and run `yerux lock`.
+Use Yerux 2.1.0 or newer: it has `std.websocket`. Add the pinned release to your manifest and run `yerux lock`.
 
 ```toml
 [dependencies]
-yawl = { path = "../yawl" }
+yawl = { git = "https://github.com/yerux-lang/yawl.git", tag = "v1.0.0" }
 ```
 
 ```yerux

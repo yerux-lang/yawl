@@ -1,13 +1,9 @@
 # Changelog
 
-## 1.0.0-rc2
+## 1.0.0
 
 - Check the exact media type for JSON, URL-encoded forms and multipart extractors.
 - Add seeded properties for routes, query and body extractors, and WebSocket frame lengths.
-
-## 1.0.0-rc1
-
-Release candidate: 1.0.0 follows after a round of fuzzing.
 
 - API stability policy ([docs/STABILITY.md](docs/STABILITY.md)), with the surface in `docs/API.txt` checked by
   `check.sh`, and a [migration guide](docs/MIGRATION.md).
