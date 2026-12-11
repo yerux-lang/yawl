@@ -10,7 +10,7 @@ cd bench/net && yerux lock && yerux build src/main.yx -o netbench && ./netbench
 ```
 
 A run of `bench/net` on a 12-thread Linux desktop, with the server and the clients on the same machine, a plain
-text answer, `yawl.config()` (64 workers) and a Yerux build newer than 2.0.0:
+text answer, `yawl.config()` (64 workers) and a Yerux built from source after 2.1.0:
 
 | Scenario | Requests/s | Median | p99 |
 |---|---|---|---|
@@ -21,5 +21,5 @@ text answer, `yawl.config()` (64 workers) and a Yerux build newer than 2.0.0:
 | 16 callers, a connection per request | 32,000 | 302 us | 6.7 ms |
 
 With more connections than workers, the server closes a connection after answering while others wait, so the
-256 case reconnects often. With 2.0.0, idle kept connections can also hold every worker for 5 s, and a burst of
-more than 128 connections waits 1 to 3 s. These figures are not comparable with those of another benchmark.
+256 case reconnects often. With 2.1.0, idle kept connections can also hold every worker for 5 s, and a burst of
+more than 128 connections waits 1 to 3 s: both are fixed in the language after that release. These figures are not comparable with those of another benchmark.

@@ -4,7 +4,7 @@ Yawl is a typed HTTP router over `std.http.server`. It builds its route table on
 
 ## Installation
 
-Use Yerux 2.0.0 or newer: it has `shared fn`, cross-module `?` conversions and the streaming HTTP API. Clone Yawl beside your app,
+Use Yerux 2.1.0 or newer: it has `std.websocket`. Clone Yawl beside your app,
 add this path dependency and run `yerux lock`.
 
 ```toml
@@ -214,7 +214,7 @@ Each open socket or stream occupies one of the server's workers. `yawl.serve` st
 and lets 48 be held (`limit_open`), so that ordinary requests are still answered: one more socket is closed with
 1013, one more stream gets 503. With `serve_with` or your own listener, keep that limit below `workers`. Test with `websocket.connect` against
 `yawl.serve_listener` on port 0, as [examples/chat](examples/chat/) does; the in-process client only sees the
-answer to the handshake. Needs a Yerux release with `std.websocket` (after 2.0.0).
+answer to the handshake. Needs Yerux 2.1.0 or newer.
 
 ## Coverage against Axum
 

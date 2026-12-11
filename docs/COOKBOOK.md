@@ -257,7 +257,7 @@ fn main() { let _ = yawl.serve(application(), 3000) }   // curl -N http://127.0.
 
 ## WebSocket
 
-Needs a Yerux release with `std.websocket` (after 2.0.0). `receive` waits for as long as it is told, so the loop
+Needs Yerux 2.1.0 or newer. `receive` waits for as long as it is told, so the loop
 notices when the server stops. [examples/chat](../examples/chat/) has rooms and a test over a real socket.
 
 ```yerux

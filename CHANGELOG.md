@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.7.0 (waiting for the Yerux release with `std.websocket`)
+## 0.7.0
+
+Needs Yerux 2.1.0 or newer (`std.websocket`).
 
 - WebSocket routes: `Router.ws`, `Router.allow_socket_origin`; `Bearer` and `Rate` guard the handshake.
 - `yawl.serve_listener` serves on a listener the caller opened.
