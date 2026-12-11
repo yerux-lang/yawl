@@ -86,3 +86,25 @@ test "the JSON extractor returns 400 for malformed or overly deep data" {
   let deep = "{text.repeat("[", 202)}0{text.repeat("]", 202)}"
   assert(client.send("POST", "/books", json_type(), deep).status == 400)
 }
+
+test "seeded extractors agree with the JSON parser and reject other media types" {
+  let client = testing.client(site())
+  let bits = ["[", "]", "{{", "}}", "0", "null", "true", ":", ",", " ", "\"é\"", "x"]
+  var seed = 4621
+  for case_id in 0..512 {
+    var body = String.new()
+    for i in 0..(case_id % 20 + 1) {
+      seed = (seed * 48271) % 2147483647
+      body.push_str(bits.at(seed % bits.len()))
+    }
+    let parsed = json.parse(body).is_ok()
+    let answer = client.with_type("POST", "/books", "application/json; charset=UTF-8", body)
+    if parsed {
+      assert(answer.status == 200 || answer.status == 422)
+    } else {
+      assert(answer.status == 400)
+    }
+    let unknown = client.with_type("POST", "/books", "application/json-extra", body)
+    assert(unknown.status == 415)
+  }
+}

@@ -21,6 +21,16 @@ fn visit(port: Int, stop: server.Stop) -> Int {
   let back = said(echo)
   assert(back.eq("hello"))
 
+  var seed = 5317
+  for i in 0..32 {
+    seed = (seed * 48271) % 2147483647
+    let sizes = [0, 1, 125, 126, 127, 768, 2048]
+    var message = String.new()
+    for j in 0..sizes.at(seed % sizes.len()) { message.push_str("x") }
+    assert(echo.send_text(message))
+    assert(said(echo).eq(message))
+  }
+
   var ana = websocket.connect(address, "/rooms/yard?name=ana", none, 3000).unwrap()
   assert(ana.send_text("anyone here?"))
   let own = said(ana)

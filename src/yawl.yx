@@ -159,6 +159,12 @@ fn lookup(pairs: view List < (String, String) >, name: view String) -> Option<St
   return None
 }
 
+fn media_type(value: view String) -> String {
+  let semi = value.find(";")
+  if semi >= 0 { return value.slice(0, semi).trim().to_lower() }
+  return value.trim().to_lower()
+}
+
 impl Request {
   fn param(view self, name: view String) -> Result<String, Rejection> {
     match lookup(self.params, name) {
@@ -263,7 +269,7 @@ impl Request {
 
   /// The body as JSON: 415 without the content type, 400 when it does not parse.
   fn json_body(view self) -> Result<json.Value, Rejection> {
-    if !self.content_type().starts_with("application/json") {
+    if !media_type(self.content_type()).eq("application/json") {
       return Err(reject(415, "Expected request with `Content-Type: application/json`"))
     }
     match json.parse(self.body) {
@@ -321,7 +327,7 @@ impl Request {
       for i in 0..self.query.len() { copy.push((self.query.at(i).0.clone(), self.query.at(i).1.clone())) }
       return Ok(move copy)
     }
-    if !self.content_type().starts_with("application/x-www-form-urlencoded") {
+    if !media_type(self.content_type()).eq("application/x-www-form-urlencoded") {
       return Err(reject(415, "Form requests must have `Content-Type: application/x-www-form-urlencoded`"))
     }
     match server.form_urlencoded(self.raw()) {
@@ -331,6 +337,9 @@ impl Request {
   }
 
   fn multipart(view self) -> Result<List<server.Part>, Rejection> {
+    if !media_type(self.content_type()).eq("multipart/form-data") {
+      return Err(reject(400, "expected multipart/form-data"))
+    }
     match server.multipart(self.raw(), 64) {
       Ok(parts) => { return Ok(move parts) }
       Err(problem) => { return Err(reject(400, problem)) }

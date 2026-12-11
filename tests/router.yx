@@ -69,3 +69,34 @@ test "the document templates every parameter and marks only the protected route"
   let read = json.get(plain, "get").unwrap()
   assert(json.get(read, "security").is_none())
 }
+
+fn read_inputs(_site: view Int, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  if req.method.eq("POST") {
+    let fields = req.multipart()?
+    return Ok(yawl.text("{fields.len()}"))
+  }
+  let names = req.query_all("name")
+  assert(names.len() == 2)
+  let item = req.param("item")?
+  return Ok(yawl.text("{item}|{names.at(0)}|{names.at(1)}"))
+}
+
+test "seeded route segments, repeated queries and multipart boundaries round-trip" {
+  var routes = yawl.router < Int > ()
+  routes.get("/items/:item", read_inputs)
+  routes.post("/items/:item", read_inputs)
+  let client = testing.client(yawl.app(0, move routes))
+  let names = ["a", "b", "€", "+"]
+  let encoded = ["a", "b", "%E2%82%AC", "%2B"]
+  var seed = 913
+  for i in 0..256 {
+    seed = (seed * 48271) % 2147483647
+    let pick = seed % names.len()
+    let answer = client.get("/items/{encoded.at(pick)}?name={encoded.at(pick)}&name=last")
+    assert(answer.status == 200 && answer.body.eq("{names.at(pick)}|{names.at(pick)}|last"))
+    let boundary = "property-{seed}"
+    let body = "--{boundary}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n{names.at(pick)}\r\n--{boundary}--\r\n"
+    assert(client.with_type("POST", "/items/x", "multipart/form-data; boundary={boundary}", body).body.eq("1"))
+    assert(client.with_type("POST", "/items/x", "multipart/form-data; boundary={boundary}-other", body).status == 400)
+  }
+}
