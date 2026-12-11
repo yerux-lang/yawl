@@ -44,7 +44,7 @@ fn main() {
 | `utoipa` | `r.doc(yawl.operation(..))`, `r.serve_openapi(path, title, version)` |
 | `Rejection`, `(StatusCode, String)` | `Result<yawl.Response, yawl.Rejection>`, `yawl.reject(code, message)`, `reject_json(code, message)`, `reject_with(response)` |
 | `IntoResponse` | the trait `yawl.IntoResponse`; for your errors, write `rejection_from_your_error` and use `?` |
-| `.layer(..)`, `.route_layer(..)` | `r.layer(yawl.Layer<S>.Trace)`, `r.route_layer(..)`: `Trace`, `Timeout(ms)`, `BodyLimit(bytes)`, `Cors(yawl.cors(origin))`, `SetHeader(n, v)`, `FromFn(f)`, `Rate(Shared.new(yawl.rate_limit(max, window_ms)))`, `Gzip` |
+| `.layer(..)`, `.route_layer(..)` | `r.layer(yawl.Layer<S>.Trace)`, `r.route_layer(..)`: `Trace`, `Timeout(ms)`, `BodyLimit(bytes)`, `Cors(yawl.cors(origin))`, `SameOrigin(origins)`, `SetHeader(n, v)`, `FromFn(f)`, `Rate(Shared.new(yawl.rate_limit(max, window_ms)))`, `Gzip` |
 | `middleware::from_fn` | `fn f(state: view S, req: mut yawl.Request, next: view yawl.Next<S>) -> yawl.Response`, then `next.run(state, req)` |
 | `Extension` | `req.extensions` (`Map<String, String>`) |
 | `ServeDir` | `r.serve_dir("/assets", "assets")` |
@@ -236,7 +236,7 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 | Routing | methods, `HEAD` for `GET` routes, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir | `OPTIONS` helpers, mounting another service, typed paths, trailing-slash redirect |
 | Extractors | path, query (typed and repeated), form, multipart, JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed), bearer, matched path, request id | automatic injection by handler signature (no reflection), private (encrypted) cookies, connection address, raw byte streams |
 | Responses | text, HTML, JSON, NDJSON, status, headers, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
-| Middleware | metrics with latency histograms, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit, gzip, set header, bearer, request id | cancelling a late handler, catch-panic, request decompression |
+| Middleware | metrics with latency histograms, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit, gzip, set header, bearer, request id, CSRF protection (`SameOrigin`), server-side sessions (from `std.http.server`) | cancelling a late handler, catch-panic, request decompression |
 | State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`), per-extractor custom rejections |
 | Serving | WebSocket routes, threads, graceful shutdown, in-process test client | TLS, HTTP/2, Unix sockets, WebSocket subprotocols and extensions |
 | Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat | SQL database, templates, reverse proxy, OAuth, multipart upload to disk |

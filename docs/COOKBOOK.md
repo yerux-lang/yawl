@@ -7,6 +7,7 @@ Each recipe is a whole program with its test: copy it into `src/main.yx` of the 
 - [Your own error type](#your-own-error-type)
 - [Protected routes](#protected-routes)
 - [Sign-in with a signed cookie](#sign-in-with-a-signed-cookie)
+- [Server-side sessions and CSRF](#server-side-sessions-and-csrf)
 - [Calls from a browser: CORS and a rate limit](#calls-from-a-browser-cors-and-a-rate-limit)
 - [Server-sent events](#server-sent-events)
 - [Metrics for Prometheus](#metrics-for-prometheus)
@@ -186,6 +187,89 @@ test "the cookie signs the visitor in" {
 }
 
 fn main() { let _ = yawl.serve(application(), 3000) }
+```
+
+## Server-side sessions and CSRF
+
+The standard library keeps the sessions (`server.session_store`): the cookie carries only a signed id, so signing
+out really ends the session. `SameOrigin` refuses the forms another site would post with the visitor's cookie.
+Sessions live in memory, in one process.
+
+```yerux
+import yawl
+import yawl.testing
+import std.http.server
+
+struct Site { sessions: server.SessionStore }
+
+fn sign_in(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  // check a password here (`crypto.verify_password`)
+  let name = req.param("name")?
+  var answer = yawl.no_content()
+  match site.sessions.create(answer) {
+    Some(id) => { let stored = site.sessions.set(id, "user", name) }
+    None => { return Err(yawl.reject(503, "too many sessions")) }
+  }
+  return Ok(move answer)
+}
+
+fn me(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let raw = req.raw()
+  match site.sessions.id(raw) {
+    Some(id) => {
+      match site.sessions.get(id, "user") {
+        Some(user) => { return Ok(yawl.text(user)) }
+        None => {}
+      }
+    }
+    None => {}
+  }
+  return Err(yawl.reject(401, "not signed in"))
+}
+
+fn sign_out(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var answer = yawl.no_content()
+  let raw = req.raw()
+  match site.sessions.id(raw) {
+    Some(id) => { site.sessions.destroy(id, answer) }
+    None => {}
+  }
+  return Ok(move answer)
+}
+
+fn application(key: view String) -> yawl.App<Site> {
+  let config = server.session_config()
+  let sessions = server.session_store(key, config).unwrap()
+  var routes = yawl.router<Site>()
+  routes.post("/session/:name", sign_in)
+  routes.get("/me", me)
+  routes.post("/sign-out", sign_out)
+  routes.layer(yawl.Layer<Site>.SameOrigin(List<String>.new()))
+  return yawl.app(Site { sessions: move sessions }, move routes)
+}
+
+fn cookie_of(answer: view server.Response) -> List<String> {
+  let line = testing.header(answer, "Set-Cookie")
+  var headers = List<String>.new()
+  headers.push("Cookie: {line.slice(0, line.find(";"))}")
+  return move headers
+}
+
+test "sign in, sign out, and no forms from elsewhere" {
+  let client = testing.client(application("replace with 32 random bytes or more"))
+  let none = List<String>.new()
+  let entered = client.send("POST", "/session/ana", none, "")
+  let cookie = cookie_of(entered)
+  assert(client.send("GET", "/me", cookie, "").body.eq("ana"))
+  var foreign = cookie_of(entered)
+  foreign.push(String.from("Origin: https://evil.example"))
+  assert(client.send("POST", "/sign-out", foreign, "").status == 403)
+  assert(client.send("GET", "/me", cookie, "").status == 200)
+  assert(client.send("POST", "/sign-out", cookie, "").status == 204)
+  assert(client.send("GET", "/me", cookie, "").status == 401)
+}
+
+fn main() { let _ = yawl.serve(application("replace with 32 random bytes or more"), 3000) }
 ```
 
 ## Calls from a browser: CORS and a rate limit

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0
+
+- `Layer.SameOrigin`: refuses cross-site requests that change something (CSRF).
+- Cookbook: server-side sessions with the store of `std.http.server`.
+
 ## 0.8.0
 
 - Metrics have a latency histogram, `http_request_duration_seconds`.

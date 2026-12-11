@@ -131,3 +131,31 @@ test "HEAD answers as GET does, and a wrong method says which are allowed" {
   assert(refused.status == 405)
   assert(testing.header(refused, "Allow").starts_with("GET"))
 }
+
+test "SameOrigin refuses what a page of another site would send" {
+  var trusted = List<String>.new()
+  trusted.push(String.from("https://app.example"))
+  var routes = yawl.router < Nothing > ()
+  routes.get("/", plain)
+  routes.post("/", plain)
+  routes.layer(yawl.Layer<Nothing>.SameOrigin(move trusted))
+  let client = testing.client(yawl.app(Nothing {}, move routes))
+  assert(post_from(client, "") == 200)
+  assert(post_from(client, "Origin: http://localhost") == 200)
+  assert(post_from(client, "Origin: https://localhost") == 200)
+  assert(post_from(client, "Origin: https://app.example") == 200)
+  assert(post_from(client, "Origin: https://evil.example") == 403)
+  assert(post_from(client, "Origin: null") == 403)
+  assert(post_from(client, "Sec-Fetch-Site: same-origin") == 200)
+  assert(post_from(client, "Sec-Fetch-Site: cross-site") == 403)
+  assert(post_from(client, "Sec-Fetch-Site: same-site") == 403)
+  var foreign = List<String>.new()
+  foreign.push(String.from("Origin: https://evil.example"))
+  assert(client.send("GET", "/", foreign, "").status == 200)
+}
+
+fn post_from(client: view testing.Client<Nothing>, line: view String) -> Int {
+  var headers = List<String>.new()
+  if !line.is_empty() { headers.push(line.clone()) }
+  return client.send("POST", "/", headers, "").status
+}
