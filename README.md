@@ -39,7 +39,10 @@ fn main() {
 | `Path`, `Query`, `Json`, `Form`, `Multipart` | `req.param` / `param_int`, `req.query_param` / `req.query`, `req.json_body()`, `req.form()`, `req.multipart()` |
 | `Query<T>`, `Form<T>` | `derive FromForm for T`, then `T.from_form(req.query)?` |
 | headers, `CookieJar`, bearer | `req.header`, `req.cookie`, `req.bearer()?` |
-| `Rejection`, `(StatusCode, String)` | `Result<yawl.Response, yawl.Rejection>`, `yawl.reject(code, message)`, `reject_with(response)` |
+| `Json<T>` | `T.from_form(req.json_fields()?)?` with `derive FromForm` (flat objects) |
+| auth middleware | `yawl.Layer<S>.Bearer(verify)`, then `req.subject()?` |
+| `utoipa` | `r.doc(yawl.operation(..))`, `r.serve_openapi(path, title, version)` |
+| `Rejection`, `(StatusCode, String)` | `Result<yawl.Response, yawl.Rejection>`, `yawl.reject(code, message)`, `reject_json(code, message)`, `reject_with(response)` |
 | `IntoResponse` | the trait `yawl.IntoResponse`; for your errors, write `rejection_from_your_error` and use `?` |
 | `.layer(..)`, `.route_layer(..)` | `r.layer(yawl.Layer<S>.Trace)`, `r.route_layer(..)`: `Trace`, `Timeout(ms)`, `BodyLimit(bytes)`, `Cors(yawl.cors(origin))`, `SetHeader(n, v)`, `FromFn(f)`, `Rate(Shared.new(yawl.rate_limit(max, window_ms)))`, `Gzip` |
 | `middleware::from_fn` | `fn f(state: view S, req: mut yawl.Request, next: view yawl.Next<S>) -> yawl.Response`, then `next.run(state, req)` |
@@ -49,11 +52,67 @@ fn main() {
 
 As in Axum, a layer wraps what was added before it, and the one added last runs first.
 
+## Typed extractors
+
+A struct with `derive FromForm` types what a request carries; what does not fit is answered 422.
+
+```
+struct BookPath { id: Int }
+struct Listing { limit: Option<Int>, author: Option<String> }
+struct NewBook { title: String, year: Int }
+derive FromForm for BookPath
+derive FromForm for Listing
+derive FromForm for NewBook
+
+let path = BookPath.from_form(req.params)?          // /books/:id
+let page = Listing.from_form(req.query)?            // ?limit=10&author=Lem
+let sent = NewBook.from_form(req.json_fields()?)?   // {"title": "Solaris", "year": 1961}
+```
+
+`json_fields` takes a flat object: a member that is an array or an object is refused, `null` means absent, and
+values follow the rules of forms (a number is accepted where text is expected). Use `json_body` for anything
+nested. `query_int(name)` reads one optional number.
+
+## Route groups and authentication
+
+Build a router per group and `nest` it: prefixes join (a trailing `/` does not matter), parameters in a prefix
+reach the handlers, and each group keeps its own layers.
+
+```
+var writing = yawl.router<State>()
+writing.post("/books", create)
+writing.route_layer(yawl.Layer<State>.Bearer(verify))   // fn verify(state: view State, token: view String) -> Option<String>
+
+var routes = yawl.router<State>()
+routes.nest("/api/v1", move writing)
+routes.layer(yawl.Layer<State>.Timeout(5000))
+routes.layer(yawl.Layer<State>.Trace)
+```
+
+`Bearer` answers 401 without a token `verify` accepts, and hands what it returned to the handler as
+`req.subject()?`. How tokens are made is yours: the [auth example](examples/auth/) signs JWTs.
+
+## OpenAPI
+
+`routes.doc(..)` describes the route added last, and `routes.serve_openapi("/openapi.json", title, version)`
+serves an OpenAPI 3.0 document of every route (but static files and itself). Paths, methods, path parameters,
+and the `bearer` security of protected routes come from the router; summaries, tags, query parameters, body
+fields and status codes come from `doc`, since Yerux has no field reflection to read them from your types.
+
+```
+routes.post("/books", create)
+routes.doc(yawl.operation("Add a book").tag("books").field("title", "string").field("year", "integer").returns(201, "Created"))
+```
+
+`yawl.openapi(routes, title, version)` returns the same document as a `json.Value`.
+
 ## Five-minute tour
 
 1. In [hello](examples/hello/), run `yerux run` to call a typed route in process.
 2. In [todos](examples/todos/), run `yerux run` to create and list tasks in shared state.
-3. In [auth](examples/auth/), run `yerux run` to issue a JWT, access a protected route and read two server-sent events.
+3. In [api](examples/api/), run `yerux test src tests` and `yerux run`: a bookshelf API with nested groups,
+   typed extractors, a protected group and its OpenAPI document.
+4. In [auth](examples/auth/), run `yerux run` to issue a JWT, access a protected route and read two server-sent events.
    Follow that README to start the API on loopback. [Site](examples/site/) covers browser forms and static assets.
 
 Run `bash check.sh` at the package root to test the library and run the examples.

@@ -1,0 +1,71 @@
+import yawl
+import testing
+import std.json
+import std.text
+
+struct Site {}
+
+fn who(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let subject = req.subject()?
+  return Ok(yawl.text("{subject} of {req.param("team")?}"))
+}
+
+fn open(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("{req.matched}"))
+}
+
+fn member(site: view Site, token: view String) -> Option<String> {
+  if token.eq("good") { return Some(String.from("ada")) }
+  return None
+}
+
+fn site() -> yawl.App<Site> {
+  var members = yawl.router<Site>()
+  members.get("/me", who)
+  members.route_layer(yawl.Layer<Site>.Bearer(member))
+  var team = yawl.router<Site>()
+  team.get("/", open)
+  team.nest("/members/", move members)
+  var routes = yawl.router<Site>()
+  routes.get("/open", open)
+  routes.nest("/teams/:team/", move team)
+  routes.serve_openapi("/spec", "t", "1")
+  return yawl.app(Site {}, move routes)
+}
+
+fn authorized(token: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push("Authorization: Bearer {token}")
+  return move out
+}
+
+test "groups nest, keep their layers and their prefix parameters" {
+  let client = testing.client(site())
+  let root = client.get("/teams/red")
+  assert(root.body.eq("/teams/:team"))
+  assert(client.get("/open").status == 200)
+  let refused = client.get("/teams/red/members/me")
+  assert(refused.status == 401)
+  let headers = authorized("good")
+  let seen = client.send("GET", "/teams/red/members/me", headers, "")
+  assert(seen.body.eq("ada of red"))
+  let wrong = authorized("bad")
+  let denied = client.send("GET", "/teams/red/members/me", wrong, "")
+  assert(denied.status == 401)
+  let challenge = testing.header(denied, "WWW-Authenticate")
+  assert(text.contains(challenge, "invalid_token"))
+}
+
+test "the document templates every parameter and marks only the protected route" {
+  let client = testing.client(site())
+  let spec = client.get("/spec")
+  let document = json.parse(spec.body).unwrap()
+  let paths = json.get(document, "paths").unwrap()
+  let member_path = json.get(paths, "/teams/{{team}}/members/me").unwrap()
+  let operation = json.get(member_path, "get").unwrap()
+  assert(json.get(operation, "security").is_some())
+  assert(json.get(operation, "parameters").is_some())
+  let plain = json.get(paths, "/open").unwrap()
+  let read = json.get(plain, "get").unwrap()
+  assert(json.get(read, "security").is_none())
+}

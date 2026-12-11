@@ -1,0 +1,89 @@
+import api
+import yawl
+import yawl.testing
+import std.http.server
+import std.json
+import std.text
+
+fn headers(token: view String) -> List<String> {
+  var out = List<String>.new()
+  if !token.is_empty() { out.push("Authorization: Bearer {token}") }
+  out.push(String.from("Content-Type: application/json"))
+  return move out
+}
+
+fn book(title: view String, author: view String, year: Int) -> String {
+  var out = json.record()
+  out.put_str("title", title)
+  out.put_str("author", author)
+  out.put_int("year", year)
+  return out.to_json()
+}
+
+test "writing needs the token and reading does not" {
+  let client = testing.client(api.application("secret-token", false))
+  let sent = book("Solaris", "Lem", 1961)
+  let none = client.send("POST", "/api/v1/books", headers(""), sent)
+  assert(none.status == 401)
+  let wrong = client.send("POST", "/api/v1/books", headers("other"), sent)
+  assert(wrong.status == 401)
+  let made = client.send("POST", "/api/v1/books", headers("secret-token"), sent)
+  assert(made.status == 201)
+  let location = testing.header(made, "Location")
+  assert(location.eq("/api/v1/books/1"))
+  let read = client.get("/api/v1/books/1")
+  assert(read.status == 200)
+  assert(text.contains(read.body, "Solaris"))
+}
+
+test "typed extractors refuse what does not fit" {
+  let client = testing.client(api.application("secret-token", false))
+  let auth = headers("secret-token")
+  assert(client.get("/api/v1/books/abc").status == 422)
+  assert(client.get("/api/v1/books?limit=0").status == 422)
+  assert(client.get("/api/v1/books?limit=ten").status == 422)
+  assert(client.get("/api/v1/books?colour=red").status == 422)
+  assert(client.send("POST", "/api/v1/books", auth, "{{\"title\":\"x\"}}").status == 422)
+  assert(client.send("POST", "/api/v1/books", auth, "{{\"title\":[1],\"author\":\"a\",\"year\":1}}").status == 422)
+  assert(client.send("POST", "/api/v1/books", auth, "[1]").status == 422)
+  assert(client.send("POST", "/api/v1/books", auth, "{{").status == 400)
+  assert(client.send("POST", "/api/v1/books", auth, book(" ", "a", 1)).status == 422)
+}
+
+test "list, filter, change and remove" {
+  let client = testing.client(api.application("secret-token", false))
+  let auth = headers("secret-token")
+  assert(client.send("POST", "/api/v1/books", auth, book("Solaris", "Lem", 1961)).status == 201)
+  assert(client.send("POST", "/api/v1/books", auth, book("Fiasco", "Lem", 1986)).status == 201)
+  assert(client.send("POST", "/api/v1/books", auth, book("Ubik", "Dick", 1969)).status == 201)
+  let page = client.get("/api/v1/books?author=Lem&limit=1&offset=1")
+  assert(text.contains(page.body, "\"total\":2"))
+  assert(text.contains(page.body, "Fiasco"))
+  assert(!text.contains(page.body, "Solaris"))
+  let changed = client.send("PATCH", "/api/v1/books/3", auth, "{{\"year\":1970}}")
+  assert(changed.status == 200)
+  assert(text.contains(changed.body, "1970"))
+  assert(client.send("DELETE", "/api/v1/books/3", auth, "").status == 204)
+  assert(client.get("/api/v1/books/3").status == 404)
+}
+
+test "the OpenAPI document describes the groups and their security" {
+  let client = testing.client(api.application("secret-token", false))
+  let spec = client.get("/openapi.json")
+  assert(spec.status == 200)
+  let document = json.parse(spec.body).unwrap()
+  let paths = json.get(document, "paths").unwrap()
+  let one = json.get(paths, "/api/v1/books/{{id}}").unwrap()
+  let read = json.get(one, "get").unwrap()
+  let removal = json.get(one, "delete").unwrap()
+  assert(json.get(read, "security").is_none())
+  assert(json.get(removal, "security").is_some())
+  let collection = json.get(paths, "/api/v1/books").unwrap()
+  let adding = json.get(collection, "post").unwrap()
+  assert(json.get(adding, "requestBody").is_some())
+  let health = json.get(paths, "/health").unwrap()
+  assert(json.get(health, "get").is_some())
+  let components = json.get(document, "components")
+  assert(components.is_some())
+  assert(!text.contains(spec.body, "openapi.json"))
+}

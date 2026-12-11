@@ -56,6 +56,13 @@ pub fn reject(code: Int, message: view String) -> Rejection {
 
 pub fn reject_with(answer: Response) -> Rejection { return Rejection { answer: move answer } }
 
+/// `{{"error": message}}` with the status `code`: the rejection of a JSON API.
+pub fn reject_json(code: Int, message: view String) -> Rejection {
+  var body = json.record()
+  body.put_str("error", message)
+  return Rejection { answer: server.json(code, json.to_string(body.value())) }
+}
+
 /// So that `Form.from_form(req.query)?` answers 422 with what is wrong.
 pub fn rejection_from_errors(errors: validation.Errors) -> Rejection {
   var lines = String.new()
@@ -162,6 +169,48 @@ impl Request {
     }
   }
 
+  /// The `name` of the query as an Int: None when it is absent, 400 when it is not a number.
+  fn query_int(view self, name: view String) -> Result<Option<Int>, Rejection> {
+    match lookup(self.query, name) {
+      Some(value) => {
+        var n = 0
+        if !value.parse_int(n) { return Err(reject(400, "Invalid query: cannot parse `{name}` to an Int")) }
+        return Ok(Some(n))
+      }
+      None => { return Ok(None) }
+    }
+  }
+
+  /// The members of a JSON object body as pairs, for `T.from_form(req.json_fields()?)?`: a typed JSON body.
+  /// 422 when the body is not an object or a member is an array or an object; a null member is absent. The
+  /// conversion follows the rules of forms, so a number is accepted where text is expected.
+  fn json_fields(view self) -> Result<List<(String, String)>, Rejection> {
+    let body = self.json_body()?
+    var out = List<(String, String)>.new()
+    match body {
+      Obj(members) => {
+        for i in 0..members.len() {
+          let name = members.at(i).key.clone()
+          match members.at(i).value {
+            Null => {}
+            Str(s) => { out.push((move name, s.clone())) }
+            Arr(_) => { return Err(reject(422, "field `{name}` must not be an array")) }
+            Obj(_) => { return Err(reject(422, "field `{name}` must not be an object")) }
+            _ => { out.push((move name, json.to_string(members.at(i).value))) }
+          }
+        }
+      }
+      _ => { return Err(reject(422, "expected a JSON object")) }
+    }
+    return Ok(move out)
+  }
+
+  /// Who the `Bearer` layer let in; 500 on a route without it.
+  fn subject(view self) -> Result<String, Rejection> {
+    if !self.extensions.contains("subject") { return Err(reject(500, "the route {self.matched} has no Bearer layer")) }
+    return Ok(self.extensions.vals.at(self.extensions.find("subject")).clone())
+  }
+
   /// The fields of a form: the query of a GET, the urlencoded body otherwise (415 without the content type).
   fn form(view self) -> Result < List < (String, String) >, Rejection > {
     if self.method.eq("GET") || self.method.eq("HEAD") {
@@ -202,9 +251,78 @@ impl Request {
   }
 }
 
+// ───────────────────────── describing operations ─────────────────────────
+
+struct Parameter { name: String, location: String, kind: String, required: Bool }
+
+/// What the OpenAPI document says about one route. `kind` is a JSON Schema type: "string", "integer", "number"
+/// or "boolean".
+pub struct Operation {
+  summary: String,
+  tags: List<String>,
+  parameters: List<Parameter>,
+  /// the members of a JSON object body
+  fields: List<Parameter>,
+  responses: List<(Int, String)>,
+}
+
+pub fn operation(summary: view String) -> Operation {
+  return Operation {
+    summary: summary.clone(), tags: List<String>.new(), parameters: List<Parameter>.new(),
+    fields: List<Parameter>.new(), responses: List<(Int, String)>.new(),
+  }
+}
+
+fn parameter(name: view String, location: view String, kind: view String, required: Bool) -> Parameter {
+  return Parameter { name: name.clone(), location: location.clone(), kind: kind.clone(), required: required }
+}
+
+impl Operation {
+  fn tag(self, name: view String) -> Operation {
+    var out = move self
+    out.tags.push(name.clone())
+    return move out
+  }
+
+  /// An optional query parameter.
+  fn query(self, name: view String, kind: view String) -> Operation {
+    var out = move self
+    out.parameters.push(parameter(name, "query", kind, false))
+    return move out
+  }
+
+  /// The type of a `:name` segment of the pattern ("string" unless said).
+  fn path_param(self, name: view String, kind: view String) -> Operation {
+    var out = move self
+    out.parameters.push(parameter(name, "path", kind, true))
+    return move out
+  }
+
+  /// A required member of the JSON body.
+  fn field(self, name: view String, kind: view String) -> Operation {
+    var out = move self
+    out.fields.push(parameter(name, "body", kind, true))
+    return move out
+  }
+
+  fn optional_field(self, name: view String, kind: view String) -> Operation {
+    var out = move self
+    out.fields.push(parameter(name, "body", kind, false))
+    return move out
+  }
+
+  fn returns(self, code: Int, description: view String) -> Operation {
+    var out = move self
+    out.responses.push((code, description.clone()))
+    return move out
+  }
+}
+
 // ───────────────────────── routes and layers ─────────────────────────
 
 pub enum Target<S> {
+  /// the OpenAPI document of the router, with its title and version
+  Spec(String, String),
   Call(shared fn(view S, mut Request) -> Result<Response, Rejection>),
   /// the files of a directory, under the `*file` segment of the route
   Dir(String),
@@ -284,11 +402,13 @@ pub enum Layer<S> {
   Rate(Shared<RateLimit>),
   Gzip,
   SetHeader(String, String),
+  /// 401 without a bearer token the function accepts; what it returns is `req.subject()`
+  Bearer(shared fn(view S, view String) -> Option<String>),
   /// runs around the handler: `next.run(state, req)` goes on
   FromFn(shared fn(view S, mut Request, view Next<S>) -> Response),
 }
 
-pub struct Entry<S> { method: String, pattern: String, target: Target<S>, layers: List<Int> }
+pub struct Entry<S> { method: String, pattern: String, target: Target<S>, layers: List<Int>, doc: Option<Operation> }
 
 pub struct Router<S> {
   entries: List<Entry<S>>,
@@ -316,7 +436,7 @@ fn joined(prefix: view String, pattern: view String) -> String {
 
 impl < S > Router<S> {
   fn add(mut self, method: view String, pattern: view String, target: Target<S>) {
-    self.entries.push(Entry<S> { method: method.clone(), pattern: pattern.clone(), target: move target, layers: List<Int>.new() })
+    self.entries.push(Entry<S> { method: method.clone(), pattern: pattern.clone(), target: move target, layers: List<Int>.new(), doc: None })
   }
 
   /// A pattern is a path with `:name` segments and, last, `*name` for the rest.
@@ -347,6 +467,17 @@ impl < S > Router<S> {
 
   fn delete(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
     self.route("DELETE", pattern, move handler)
+  }
+
+  /// Describes the route added last, for the OpenAPI document.
+  fn doc(mut self, about: Operation) {
+    let last = self.entries.len() - 1
+    if last >= 0 { self.entries.at(last).doc = Some(move about) }
+  }
+
+  /// `GET pattern` answers with the OpenAPI 3 document of all the routes.
+  fn serve_openapi(mut self, pattern: view String, title: view String, version: view String) {
+    self.add("GET", pattern, Target<S>.Spec(title.clone(), version.clone()))
   }
 
   /// `GET prefix/..` answers with the files of `folder`.
@@ -385,6 +516,8 @@ impl < S > Router<S> {
 
   /// The routes of `other` under `prefix`, each with the layers it had.
   fn nest(mut self, prefix: view String, other: Router<S>) {
+    var under = prefix.clone()
+    while under.ends_with("/") { under = under.slice(0, under.len() - 1) }
     let offset = self.layers.len()
     while other.layers.len() > 0 {
       let layer = other.layers.remove(0)
@@ -392,7 +525,7 @@ impl < S > Router<S> {
     }
     while other.entries.len() > 0 {
       var entry = other.entries.remove(0)
-      let pattern = joined(prefix, entry.pattern)
+      let pattern = joined(under, entry.pattern)
       entry.pattern = move pattern
       for i in 0..entry.layers.len() { entry.layers.set(i, entry.layers.at(i) + offset) }
       self.entries.push(move entry)
@@ -447,6 +580,7 @@ fn arrive<S>(table: view Router<S>, state: view S, req: mut Request, entry: Int)
     return answered(table.fallbacks.at(0)(state, req))
   }
   match table.entries.at(entry).target {
+    Spec(title, version) => { return json_response(openapi(table, title, version)) }
     Call(handler) => { return answered(handler(state, req)) }
     Stream(_) => { return server.empty(405) }
     Dir(folder) => {
@@ -501,6 +635,23 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
       server.add_header(answer, name, value)
       return move answer
     }
+    Bearer(verify) => {
+      let token = match req.bearer() {
+        Ok(value) => { move value }
+        Err(rejection) => { return answered(Err(move rejection)) }
+      }
+      match verify(state, token) {
+        Some(subject) => {
+          req.extensions.insert(String.from("subject"), move subject)
+          return step(table, state, req, rest)
+        }
+        None => {
+          var answer = server.text(401, "Invalid token")
+          server.add_header(answer, "WWW-Authenticate", "Bearer error=\"invalid_token\"")
+          return move answer
+        }
+      }
+    }
     FromFn(around) => { return around(state, req, rest) }
   }
 }
@@ -542,6 +693,169 @@ fn headers_permitted(req: view Request, rules: view CorsRules) -> Bool {
     if name.is_empty() || !permits(name, allowed) { return false }
   }
   return true
+}
+
+// ───────────────────────── OpenAPI ─────────────────────────
+
+fn object_of(name: view String, value: json.Value) -> json.Value {
+  var out = json.record()
+  out.put(name, move value)
+  return out.value()
+}
+
+fn typed(kind: view String) -> json.Value {
+  var out = json.record()
+  out.put_str("type", kind)
+  return out.value()
+}
+
+// "/books/:id" as "/books/{{id}}", and the names of its segments
+fn templated(pattern: view String, names: mut List<String>) -> String {
+  var out = String.new()
+  let parts = pattern.split("/")
+  for i in 0..parts.len() {
+    if i > 0 { out.push_str("/") }
+    let part = String.from(parts.at(i))
+    if part.starts_with(":") || part.starts_with("*") {
+      let name = part.slice(1, part.len())
+      out.push_str("{{{name}}}")
+      names.push(move name)
+    } else {
+      out.push_str(part)
+    }
+  }
+  return move out
+}
+
+fn protected<S>(table: view Router<S>, entry: Int) -> Bool {
+  for i in 0..table.entries.at(entry).layers.len() {
+    match table.layers.at(table.entries.at(entry).layers.at(i)) {
+      Bearer(_) => { return true }
+      _ => {}
+    }
+  }
+  return false
+}
+
+fn described_parameter(p: view Parameter) -> json.Value {
+  var out = json.record()
+  out.put_str("name", p.name)
+  out.put_str("in", p.location)
+  out.put_bool("required", p.required)
+  out.put("schema", typed(p.kind))
+  return out.value()
+}
+
+fn described<S>(table: view Router<S>, entry: Int, names: view List<String>) -> json.Value {
+  var out = json.record()
+  var parameters = List<json.Value>.new()
+  var responses = json.record()
+  var answers = 0
+  match table.entries.at(entry).doc {
+    Some(about) => {
+      out.put_str("summary", about.summary)
+      if about.tags.len() > 0 {
+        var tags = List<json.Value>.new()
+        for i in 0..about.tags.len() { tags.push(json.Value.Str(about.tags.at(i).clone())) }
+        out.put("tags", json.Value.Arr(move tags))
+      }
+      for i in 0..about.parameters.len() {
+        if about.parameters.at(i).location.eq("query") { parameters.push(described_parameter(about.parameters.at(i))) }
+      }
+      if about.fields.len() > 0 {
+        var properties = json.record()
+        var required = List<json.Value>.new()
+        for i in 0..about.fields.len() {
+          properties.put(about.fields.at(i).name, typed(about.fields.at(i).kind))
+          if about.fields.at(i).required { required.push(json.Value.Str(about.fields.at(i).name.clone())) }
+        }
+        var schema = json.record()
+        schema.put_str("type", "object")
+        schema.put("properties", properties.value())
+        if required.len() > 0 { schema.put("required", json.Value.Arr(move required)) }
+        var body = json.record()
+        body.put_bool("required", true)
+        body.put("content", object_of("application/json", object_of("schema", schema.value())))
+        out.put("requestBody", body.value())
+      }
+      for i in 0..about.responses.len() {
+        var text = json.record()
+        text.put_str("description", about.responses.at(i).1)
+        responses.put("{about.responses.at(i).0}", text.value())
+        answers = answers + 1
+      }
+    }
+    None => {}
+  }
+  for n in 0..names.len() {
+    var kind = String.from("string")
+    match table.entries.at(entry).doc {
+      Some(about) => {
+        for i in 0..about.parameters.len() {
+          if about.parameters.at(i).location.eq("path") && about.parameters.at(i).name.eq(names.at(n)) { kind = about.parameters.at(i).kind.clone() }
+        }
+      }
+      None => {}
+    }
+    parameters.push(described_parameter(parameter(names.at(n), "path", kind, true)))
+  }
+  if parameters.len() > 0 { out.put("parameters", json.Value.Arr(move parameters)) }
+  if answers == 0 {
+    var text = json.record()
+    text.put_str("description", "OK")
+    responses.put("200", text.value())
+  }
+  if protected(table, entry) {
+    var text = json.record()
+    text.put_str("description", "Missing or invalid bearer token")
+    responses.put("401", text.value())
+    var scheme = List<json.Value>.new()
+    scheme.push(object_of("bearer", json.Value.Arr(List<json.Value>.new())))
+    out.put("security", json.Value.Arr(move scheme))
+  }
+  out.put("responses", responses.value())
+  return out.value()
+}
+
+/// The OpenAPI 3 document of a router: every route but the static files and the document itself.
+pub fn openapi<S>(table: view Router<S>, title: view String, version: view String) -> json.Value {
+  var paths = List<String>.new()
+  var items = List<json.Record>.new()
+  var secured = false
+  for i in 0..table.entries.len() {
+    match table.entries.at(i).target {
+      Dir(_) => { continue }
+      Spec(_, _) => { continue }
+      _ => {}
+    }
+    var names = List<String>.new()
+    let path = templated(table.entries.at(i).pattern, names)
+    var at = paths.index_of(path)
+    if at < 0 {
+      at = paths.len()
+      paths.push(move path)
+      items.push(json.record())
+    }
+    if protected(table, i) { secured = true }
+    let method = table.entries.at(i).method.to_lower()
+    items.at(at).put(method, described(table, i, names))
+  }
+  var all = json.record()
+  for i in 0..paths.len() { all.put(paths.at(i), items.at(i).value()) }
+  var info = json.record()
+  info.put_str("title", title)
+  info.put_str("version", version)
+  var out = json.record()
+  out.put_str("openapi", "3.0.3")
+  out.put("info", info.value())
+  out.put("paths", all.value())
+  if secured {
+    var scheme = json.record()
+    scheme.put_str("type", "http")
+    scheme.put_str("scheme", "bearer")
+    out.put("components", object_of("securitySchemes", object_of("bearer", scheme.value())))
+  }
+  return out.value()
 }
 
 // ───────────────────────── the application ─────────────────────────

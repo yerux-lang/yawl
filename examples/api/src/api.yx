@@ -1,0 +1,210 @@
+// A bookshelf REST API: nested route groups, typed path, query and JSON extractors, a bearer-protected group,
+// logging and timeout layers, and an OpenAPI document served by the application itself.
+import yawl
+import std.crypto
+import std.json
+import std.validation
+
+pub struct Book { id: Int, title: String, author: String, year: Int }
+
+struct Shelf { books: List<Book>, last: Int }
+
+pub struct State { shelf: Locked<Shelf>, token: String }
+
+// ── what a request carries, as types ──
+
+struct BookPath { id: Int }
+
+struct Listing { limit: Option<Int>, offset: Option<Int>, author: Option<String> }
+
+struct NewBook { title: String, author: String, year: Int }
+
+struct BookPatch { title: Option<String>, author: Option<String>, year: Option<Int> }
+
+derive FromForm for BookPath
+derive FromForm for Listing
+derive FromForm for NewBook
+derive FromForm for BookPatch
+
+fn described(book: view Book) -> json.Value {
+  var out = json.record()
+  out.put_int("id", book.id)
+  out.put_str("title", book.title)
+  out.put_str("author", book.author)
+  out.put_int("year", book.year)
+  return out.value()
+}
+
+fn position(shelf: view Shelf, id: Int) -> Int {
+  for i in 0..shelf.books.len() {
+    if shelf.books.at(i).id == id { return i }
+  }
+  return -1
+}
+
+fn missing() -> yawl.Rejection { return yawl.reject_json(404, "no such book") }
+
+fn checked_text(value: view String, name: view String) -> Result<String, yawl.Rejection> {
+  let trimmed = String.from(value.trim())
+  if trimmed.is_empty() || trimmed.len() > 200 { return Err(yawl.reject_json(422, "{name} needs 1 to 200 bytes")) }
+  return Ok(move trimmed)
+}
+
+fn checked_year(year: Int) -> Result<Int, yawl.Rejection> {
+  if year < 0 || year > 9999 { return Err(yawl.reject_json(422, "year is out of range")) }
+  return Ok(year)
+}
+
+// ── handlers ──
+
+fn list(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let page = Listing.from_form(req.query)?
+  let offset = page.offset.unwrap_or(0)
+  let limit = page.limit.unwrap_or(20)
+  if offset < 0 || limit < 1 || limit > 100 { return Err(yawl.reject_json(422, "limit is 1 to 100 and offset is not negative")) }
+  var author = String.new()
+  match page.author {
+    Some(wanted) => { author = wanted.clone() }
+    None => {}
+  }
+  let found = state.shelf.with(|shelf| {
+    var out = List<json.Value>.new()
+    var matched = 0
+    for i in 0..shelf.books.len() {
+      if !author.is_empty() && !shelf.books.at(i).author.eq(author) { continue }
+      if matched >= offset && out.len() < limit { out.push(described(shelf.books.at(i))) }
+      matched = matched + 1
+    }
+    var body = json.record()
+    body.put_int("total", matched)
+    body.put("items", json.Value.Arr(move out))
+    return body.value()
+  })
+  return Ok(yawl.json_response(found))
+}
+
+fn show(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let path = BookPath.from_form(req.params)?
+  let found = state.shelf.with(|shelf| {
+    let at = position(shelf, path.id)
+    if at < 0 { return json.Value.Null }
+    return described(shelf.books.at(at))
+  })
+  match found {
+    Null => { return Err(missing()) }
+    _ => { return Ok(yawl.json_response(found)) }
+  }
+}
+
+fn create(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let sent = NewBook.from_form(req.json_fields()?)?
+  let title = checked_text(sent.title, "title")?
+  let author = checked_text(sent.author, "author")?
+  let year = checked_year(sent.year)?
+  let id = state.shelf.with(|shelf| {
+    shelf.last = shelf.last + 1
+    shelf.books.push(Book { id: shelf.last, title: title.clone(), author: author.clone(), year: year })
+    return shelf.last
+  })
+  let book = Book { id: id, title: move title, author: move author, year: year }
+  var answer = yawl.status(201, yawl.json_response(described(book)))
+  yawl.header(answer, "Location", "/api/v1/books/{id}")
+  return Ok(move answer)
+}
+
+fn change(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let path = BookPath.from_form(req.params)?
+  let sent = BookPatch.from_form(req.json_fields()?)?
+  var title = String.new()
+  match sent.title {
+    Some(value) => { title = checked_text(value, "title")? }
+    None => {}
+  }
+  var author = String.new()
+  match sent.author {
+    Some(value) => { author = checked_text(value, "author")? }
+    None => {}
+  }
+  var year = -1
+  match sent.year {
+    Some(value) => { year = checked_year(value)? }
+    None => {}
+  }
+  let found = state.shelf.with(|shelf| {
+    let at = position(shelf, path.id)
+    if at < 0 { return json.Value.Null }
+    if !title.is_empty() { shelf.books.at(at).title = title.clone() }
+    if !author.is_empty() { shelf.books.at(at).author = author.clone() }
+    if year >= 0 { shelf.books.at(at).year = year }
+    return described(shelf.books.at(at))
+  })
+  match found {
+    Null => { return Err(missing()) }
+    _ => { return Ok(yawl.json_response(found)) }
+  }
+}
+
+fn remove(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let path = BookPath.from_form(req.params)?
+  let removed = state.shelf.with(|shelf| {
+    let at = position(shelf, path.id)
+    if at < 0 { return false }
+    let gone = shelf.books.remove(at)
+    return true
+  })
+  if !removed { return Err(missing()) }
+  return Ok(yawl.empty(204))
+}
+
+fn health(state: view State, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("ok"))
+}
+
+fn writer(state: view State, token: view String) -> Option<String> {
+  if crypto.constant_time_eq(token, state.token) { return Some(String.from("librarian")) }
+  return None
+}
+
+// ── routes ──
+
+fn book_operation(summary: view String) -> yawl.Operation {
+  return yawl.operation(summary).tag("books")
+}
+
+fn reading() -> yawl.Router<State> {
+  var routes = yawl.router<State>()
+  routes.get("/books", list)
+  routes.doc(book_operation("List books").query("limit", "integer").query("offset", "integer").query("author", "string"))
+  routes.get("/books/:id", show)
+  routes.doc(book_operation("One book").path_param("id", "integer").returns(200, "The book").returns(404, "No such book"))
+  return move routes
+}
+
+fn writing() -> yawl.Router<State> {
+  var routes = yawl.router<State>()
+  routes.post("/books", create)
+  routes.doc(book_operation("Add a book").field("title", "string").field("author", "string").field("year", "integer").returns(201, "Created").returns(422, "Invalid book"))
+  routes.patch("/books/:id", change)
+  routes.doc(book_operation("Change a book").path_param("id", "integer").optional_field("title", "string").optional_field("author", "string").optional_field("year", "integer").returns(200, "The book").returns(404, "No such book"))
+  routes.delete("/books/:id", remove)
+  routes.doc(book_operation("Remove a book").path_param("id", "integer").returns(204, "Removed").returns(404, "No such book"))
+  // only this group asks for the token
+  routes.route_layer(yawl.Layer<State>.Bearer(writer))
+  return move routes
+}
+
+/// The application; `traced` logs every request.
+pub fn application(token: view String, traced: Bool) -> yawl.App<State> {
+  var version = reading()
+  version.merge(writing())
+  var routes = yawl.router<State>()
+  routes.get("/health", health)
+  routes.nest("/api/v1", move version)
+  routes.serve_openapi("/openapi.json", "Bookshelf", "1.0.0")
+  routes.layer(yawl.Layer<State>.BodyLimit(4096))
+  routes.layer(yawl.Layer<State>.Timeout(5000))
+  routes.layer(yawl.Layer<State>.SetHeader(String.from("X-Content-Type-Options"), String.from("nosniff")))
+  if traced { routes.layer(yawl.Layer<State>.Trace) }
+  let shelf = Shelf { books: List<Book>.new(), last: 0 }
+  return yawl.app(State { shelf: Locked.new(move shelf), token: token.clone() }, move routes)
+}

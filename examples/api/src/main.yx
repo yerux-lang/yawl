@@ -1,0 +1,30 @@
+// `yerux run` is a tour in the process; `API_TOKEN=... yerux run -- serve 3000` serves on 127.0.0.1.
+import api
+import yawl
+import yawl.testing
+import std.env
+
+fn main() {
+  let given = env.args()
+  if given.len() >= 2 && given.at(1).eq("serve") {
+    var port = 3000
+    if given.len() >= 3 && !given.at(2).parse_int(port) { panic("not a port") }
+    match env.get("API_TOKEN") {
+      Some(token) => {
+        if token.len() < 16 { print("API_TOKEN needs at least 16 bytes"); env.exit(2) }
+        env.exit(yawl.serve(api.application(token, true), port))
+      }
+      None => { print("set API_TOKEN to the secret writers send"); env.exit(2) }
+    }
+  }
+  let client = testing.client(api.application("tour-token", false))
+  var headers = List<String>.new()
+  headers.push(String.from("Authorization: Bearer tour-token"))
+  headers.push(String.from("Content-Type: application/json"))
+  let made = client.send("POST", "/api/v1/books", headers, "{{\"title\":\"Solaris\",\"author\":\"Lem\",\"year\":1961}}")
+  print("{made.status} {made.body}")
+  let listed = client.get("/api/v1/books?author=Lem")
+  print(listed.body)
+  let refused = client.delete("/api/v1/books/1")
+  print("without a token: {refused.status}")
+}
