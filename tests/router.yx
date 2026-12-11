@@ -20,13 +20,13 @@ fn member(site: view Site, token: view String) -> Option<String> {
 }
 
 fn site() -> yawl.App<Site> {
-  var members = yawl.router<Site>()
+  var members = yawl.router < Site > ()
   members.get("/me", who)
   members.route_layer(yawl.Layer<Site>.Bearer(member))
-  var team = yawl.router<Site>()
+  var team = yawl.router < Site > ()
   team.get("/", open)
   team.nest("/members/", move members)
-  var routes = yawl.router<Site>()
+  var routes = yawl.router < Site > ()
   routes.get("/open", open)
   routes.nest("/teams/:team/", move team)
   routes.serve_openapi("/spec", "t", "1")

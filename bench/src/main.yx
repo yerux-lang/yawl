@@ -1,0 +1,50 @@
+// A simple benchmark: requests through the whole router in process (no sockets), so it measures parsing,
+// routing, layers and handlers. Run `yerux build src/main.yx -o bench && ./bench`.
+import yawl
+import yawl.testing
+import std.json
+import std.time
+
+struct Site {}
+
+fn plain(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("ok"))
+}
+
+fn show(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var body = json.record()
+  body.put_int("id", req.param_int("id")?)
+  return Ok(yawl.json_response(body.value()))
+}
+
+fn pass(site: view Site, req: view yawl.Request, answer: yawl.Response) -> yawl.Response { return move answer }
+
+fn application() -> yawl.App<Site> {
+  var routes = yawl.router < Site > ()
+  routes.get("/", plain)
+  for i in 0..50 { routes.get("/filler/{i}", plain) }
+  var layered = yawl.router < Site > ()
+  layered.get("/books/:id", show)
+  layered.route_wrap(yawl.stack < Site > ().with(yawl.Layer<Site>.MapResponse(pass)).with(yawl.Layer<Site>.Timeout(1000)).with(yawl.Layer<Site>.BodyLimit(1024)))
+  routes.merge(move layered)
+  return yawl.app(Site {}, move routes)
+}
+
+fn measure(client: view testing.Client<Site>, name: view String, target: view String, rounds: Int) {
+  let started = time.monotonic_ns()
+  var bytes = 0
+  for i in 0..rounds {
+    let answer = client.get(target)
+    assert(answer.status == 200)
+    bytes = bytes + answer.body.len()
+  }
+  var elapsed = time.monotonic_ns() - started
+  if elapsed < 1 { elapsed = 1 }
+  print("{name}: {rounds} requests, {elapsed / rounds} ns each, {rounds * 1000000000 / elapsed} per second, {bytes} body bytes")
+}
+
+fn main() {
+  let client = testing.client(application())
+  measure(client, "plain text", "/", 100000)
+  measure(client, "path parameter, JSON, three layers", "/books/42", 100000)
+}

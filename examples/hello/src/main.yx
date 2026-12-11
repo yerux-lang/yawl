@@ -9,7 +9,7 @@ fn hello(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.R
 }
 
 fn application() -> yawl.App<Site> {
-  var routes = yawl.router<Site>()
+  var routes = yawl.router < Site > ()
   routes.get("/hello/:name", hello)
   return yawl.app(Site {}, move routes)
 }

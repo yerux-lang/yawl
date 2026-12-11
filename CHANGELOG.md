@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- `yawl.typed`: nested JSON bodies read into your structs (`FromJson`, `nested`, `nested_list`, `typed.body`),
+  with every problem reported by path.
+- Simple benchmark in `bench/`.
+- All sources formatted with `yerux fmt`; `check.sh` verifies it and builds the benchmark.
+
 ## 0.4.0
 
 - Layer stacks: `yawl.stack<S>().with(..)`, `Router.wrap`, `Router.route_wrap` (first layer outermost).

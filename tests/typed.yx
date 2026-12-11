@@ -1,0 +1,81 @@
+import yawl
+import testing
+import typed
+import std.json
+import std.text
+
+struct Site {}
+
+struct Author { name: String }
+
+derive Clone for Author
+
+struct Book { title: String, year: Int, tags: List<String>, author: Author, others: List<Author> }
+
+impl typed.FromJson for Author {
+  fn read(mut self, fields: mut typed.Fields) { self.name = fields.text("name") }
+}
+
+impl typed.FromJson for Book {
+  fn read(mut self, fields: mut typed.Fields) {
+    self.title = fields.text("title")
+    self.year = fields.int("year")
+    self.tags = fields.texts("tags")
+    typed.nested(fields, "author", self.author)
+    let blank = Author { name: String.new() }
+    typed.nested_list(fields, "others", self.others, blank)
+  }
+}
+
+fn create(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var book = Book {
+    title: String.new(),
+    year: 0,
+    tags: List<String>.new(),
+    author: Author { name: String.new() },
+    others: List<Author>.new(),
+  }
+  typed.body(req, book)?
+  return Ok(yawl.text("{book.title} {book.year} {book.author.name} {book.tags.len()} {book.others.len()}"))
+}
+
+fn site() -> yawl.App<Site> {
+  var routes = yawl.router < Site > ()
+  routes.post("/books", create)
+  return yawl.app(Site {}, move routes)
+}
+
+fn json_type() -> List<String> {
+  var out = List<String>.new()
+  out.push(String.from("Content-Type: application/json"))
+  return move out
+}
+
+fn quoted(source: view String) -> String {
+  var out = String.new()
+  for i in 0..source.len() {
+    if source.byte(i) == 39 { out.push_str("\"") } else { out.push_str(source.slice(i, i + 1)) }
+  }
+  return move out
+}
+
+test "nested objects and arrays are read into structs" {
+  let client = testing.client(site())
+  let sent = quoted("{{'title':'Solaris','year':1961,'tags':['sf'],'author':{{'name':'Lem'}},'others':[{{'name':'a'}},{{'name':'b'}}]}}")
+  let answer = client.send("POST", "/books", json_type(), sent)
+  assert(answer.body.eq("Solaris 1961 Lem 1 2"))
+}
+
+test "every problem is reported with its path" {
+  let client = testing.client(site())
+  let sent = quoted("{{'year':'old','author':{{}},'others':[{{'name':1}},2]}}")
+  let answer = client.send("POST", "/books", json_type(), sent)
+  assert(answer.status == 422)
+  assert(text.contains(answer.body, "title: is required"))
+  assert(text.contains(answer.body, "year: must be a whole number"))
+  assert(text.contains(answer.body, "author.name: is required"))
+  assert(text.contains(answer.body, "others[0].name: must be a string"))
+  assert(text.contains(answer.body, "others[1]: must be an object"))
+  assert(client.send("POST", "/books", json_type(), "[1]").status == 422)
+  assert(client.send("POST", "/books", List<String>.new(), "[1]").status == 415)
+}

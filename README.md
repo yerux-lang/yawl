@@ -118,6 +118,38 @@ return Err(yawl.fail(StoreError.Busy))
 Shared state is the `S` of `yawl.app(state, routes)`: every handler and layer gets `view S`. `serve_file(path,
 folder, name)` serves one file and `serve_dir` a folder.
 
+## Nested JSON
+
+`yawl.typed` reads a JSON body into your own structs; each type says how it is read, and a 422 lists every
+problem with its path (`author.name: is required`).
+
+```
+struct Author { name: String }
+struct Book { title: String, author: Author }
+impl typed.FromJson for Author { fn read(mut self, fields: mut typed.Fields) { self.name = fields.text("name") } }
+impl typed.FromJson for Book {
+  fn read(mut self, fields: mut typed.Fields) {
+    self.title = fields.text("title")
+    typed.nested(fields, "author", self.author)
+  }
+}
+
+var book = Book { title: String.new(), author: Author { name: String.new() } }
+typed.body(req, book)?
+```
+
+`Fields` has `text`, `int`, `flag`, `texts`, `has` and `refuse`; `nested` and `nested_list` go down a level.
+Handlers still call the extractor themselves: Yerux traits cannot declare constructors and a handler value
+cannot capture, so Yawl cannot build arguments from a handler's signature.
+
+## Performance and TLS
+
+`bench/` measures requests through the router in process (`yerux build src/main.yx -o bench && ./bench`). On a
+12-thread Linux x86-64 desktop, one thread and the C backend: about 177 000 plain requests per second, and
+66 000 with a path parameter, a JSON body and three layers. Sockets are not included.
+
+Yerux's standard library has no TLS, so Yawl does not serve HTTPS: put a reverse proxy in front.
+
 ## OpenAPI
 
 `routes.doc(..)` describes the route added last, and `routes.serve_openapi("/openapi.json", title, version)`
@@ -152,7 +184,7 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 | Area | Covered | Pending or not possible yet |
 |---|---|---|
 | Routing | methods, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir | `HEAD`/`OPTIONS` helpers, mounting another service, typed paths, trailing-slash redirect |
-| Extractors | path, query (typed and repeated), form, multipart, JSON (flat typed or tree), NDJSON, headers, cookies (plain, signed), bearer, matched path, request id | automatic injection by handler signature (no reflection), nested typed JSON, private (encrypted) cookies, connection address, raw byte streams |
+| Extractors | path, query (typed and repeated), form, multipart, JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed), bearer, matched path, request id | automatic injection by handler signature (no reflection), private (encrypted) cookies, connection address, raw byte streams |
 | Responses | text, HTML, JSON, NDJSON, status, headers, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
 | Middleware | layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit, gzip, set header, bearer, request id | cancelling a late handler, catch-panic, request decompression, metrics |
 | State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`), per-extractor custom rejections |

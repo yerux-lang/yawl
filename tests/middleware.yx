@@ -51,21 +51,17 @@ fn order(answer: view yawl.Response) -> String {
 }
 
 fn site() -> yawl.App<Site> {
-  var timed = yawl.router<Site>()
+  var timed = yawl.router < Site > ()
   timed.get("/slow", slow)
-  timed.route_wrap(yawl.stack<Site>().with(yawl.Layer<Site>.Timeout(5)))
-  var routes = yawl.router<Site>()
+  timed.route_wrap(yawl.stack < Site > ().with(yawl.Layer<Site>.Timeout(5)))
+  var routes = yawl.router < Site > ()
   routes.get("/", hello)
   routes.get("/items/:id", lookup)
   routes.post("/items/:id", lookup)
   routes.serve_file("/app.css", "tests/public", "app.css")
   routes.serve_dir("/public", "tests/public")
   routes.merge(move timed)
-  routes.wrap(
-    yawl.stack<Site>()
-      .with(yawl.Layer<Site>.MapResponse(outer))
-      .with(yawl.Layer<Site>.MapResponse(inner))
-      .with(yawl.Layer<Site>.BodyLimit(8)))
+  routes.wrap(yawl.stack < Site > ().with(yawl.Layer<Site>.MapResponse(outer)).with(yawl.Layer<Site>.MapResponse(inner)).with(yawl.Layer<Site>.BodyLimit(8)))
   return yawl.app(Site { name: String.from("tests") }, move routes)
 }
 

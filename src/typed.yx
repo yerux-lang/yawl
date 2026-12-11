@@ -1,0 +1,180 @@
+// yawl.typed: nested JSON bodies read into your own structs, with every problem reported at once by its path.
+//
+//   struct Author { name: String }
+//   struct Book { title: String, author: Author }
+//   impl typed.FromJson for Author { fn read(mut self, fields: mut typed.Fields) { self.name = fields.text("name") } }
+//   impl typed.FromJson for Book {
+//     fn read(mut self, fields: mut typed.Fields) {
+//       self.title = fields.text("title")
+//       typed.nested(fields, "author", self.author)
+//     }
+//   }
+//   var book = Book { title: String.new(), author: Author { name: String.new() } }
+//   typed.body(req, book)?                    // 422 {"errors": ["author.name: is required"]}
+import yawl
+import std.json
+
+/// The object being read. A getter that cannot give a value records why and returns an empty one; the request is
+/// then refused, so an empty value never reaches your handler.
+pub struct Fields { object: json.Value, path: String, errors: List<String> }
+
+pub trait FromJson {
+  fn read(mut self, fields: mut Fields)
+}
+
+impl Fields {
+  fn path_of(view self, name: view String) -> String {
+    if self.path.is_empty() { return name.clone() }
+    return "{self.path}.{name}"
+  }
+
+  /// Records a problem of your own with the member `name`.
+  fn refuse(mut self, name: view String, problem: view String) {
+    let where = self.path_of(name)
+    self.errors.push("{where}: {problem}")
+  }
+
+  /// Whether the member is there and is not null.
+  fn has(view self, name: view String) -> Bool {
+    match json.get(self.object, name) {
+      Some(value) => {
+        match value {
+          Null => { return false }
+          _ => { return true }
+        }
+      }
+      None => { return false }
+    }
+  }
+
+  fn text(mut self, name: view String) -> String {
+    match json.get(self.object, name) {
+      Some(value) => {
+        match value {
+          Str(s) => { return s.clone() }
+          Null => { self.refuse(name, "is required") }
+          _ => { self.refuse(name, "must be a string") }
+        }
+      }
+      None => { self.refuse(name, "is required") }
+    }
+    return String.new()
+  }
+
+  fn int(mut self, name: view String) -> Int {
+    if !self.has(name) {
+      self.refuse(name, "is required")
+      return 0
+    }
+    match json.get_int(self.object, name) {
+      Some(value) => { return value }
+      None => { self.refuse(name, "must be a whole number") }
+    }
+    return 0
+  }
+
+  fn flag(mut self, name: view String) -> Bool {
+    if !self.has(name) {
+      self.refuse(name, "is required")
+      return false
+    }
+    match json.get_bool(self.object, name) {
+      Some(value) => { return value }
+      None => { self.refuse(name, "must be true or false") }
+    }
+    return false
+  }
+
+  /// An array of strings; absent is an empty list.
+  fn texts(mut self, name: view String) -> List<String> {
+    var out = List<String>.new()
+    if !self.has(name) { return move out }
+    match json.get(self.object, name) {
+      Some(value) => {
+        match value {
+          Arr(items) => {
+            for i in 0..items.len() {
+              match items.at(i) {
+                Str(s) => { out.push(s.clone()) }
+                _ => { self.refuse("{name}[{i}]", "must be a string") }
+              }
+            }
+          }
+          _ => { self.refuse(name, "must be an array") }
+        }
+      }
+      None => {}
+    }
+    return move out
+  }
+}
+
+fn read_object<T: FromJson>(value: json.Value, path: String, into: mut T, errors: mut List<String>) {
+  var is_object = false
+  match value {
+    Obj(_) => { is_object = true }
+    _ => {}
+  }
+  if !is_object {
+    var where = path.clone()
+    if where.is_empty() { where = String.from("body") }
+    errors.push("{where}: must be an object")
+    return
+  }
+  var fields = Fields { object: move value, path: move path, errors: List<String>.new() }
+  into.read(fields)
+  for i in 0..fields.errors.len() { errors.push(fields.errors.at(i).clone()) }
+}
+
+/// Reads the object member `name` into `into`; it is required.
+pub fn nested<T: FromJson>(fields: mut Fields, name: view String, into: mut T) {
+  let path = fields.path_of(name)
+  match json.get(fields.object, name) {
+    Some(value) => { read_object(move value, move path, into, fields.errors) }
+    None => { fields.refuse(name, "is required") }
+  }
+}
+
+/// Reads the array member `name` into `into`, each element starting as a clone of `blank`; absent reads nothing.
+pub fn nested_list<T: FromJson + Clone>(fields: mut Fields, name: view String, into: mut List<T>, blank: view T) {
+  if !fields.has(name) { return }
+  let path = fields.path_of(name)
+  match json.get(fields.object, name) {
+    Some(value) => {
+      match value {
+        Arr(items) => {
+          for i in 0..items.len() {
+            var one = blank.clone()
+            read_object(items.at(i).clone(), "{path}[{i}]", one, fields.errors)
+            into.push(move one)
+          }
+        }
+        _ => { fields.refuse(name, "must be an array") }
+      }
+    }
+    None => {}
+  }
+}
+
+/// `{{"errors": [..]}}` with status 422.
+fn refusal(errors: view List<String>) -> yawl.Rejection {
+  var list = List<json.Value>.new()
+  for i in 0..errors.len() { list.push(json.Value.Str(errors.at(i).clone())) }
+  var body = json.record()
+  body.put("errors", json.Value.Arr(move list))
+  return yawl.reject_with(yawl.status(422, yawl.json_response(body.value())))
+}
+
+/// Reads a JSON value into `into`.
+pub fn value<T: FromJson>(source: json.Value, into: mut T) -> Result<Bool, yawl.Rejection> {
+  var errors = List<String>.new()
+  read_object(move source, String.new(), into, errors)
+  if errors.len() > 0 { return Err(refusal(errors)) }
+  return Ok(true)
+}
+
+/// The JSON body of the request read into `into`: 415, 400, or 422 with every problem.
+pub fn body<T: FromJson>(req: view yawl.Request, into: mut T) -> Result<Bool, yawl.Rejection> {
+  let source = req.json_body()?
+  return value(move source, into)
+}

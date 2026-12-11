@@ -286,9 +286,9 @@ impl Request {
   /// The members of a JSON object body as pairs, for `T.from_form(req.json_fields()?)?`: a typed JSON body.
   /// 422 when the body is not an object or a member is an array or an object; a null member is absent. The
   /// conversion follows the rules of forms, so a number is accepted where text is expected.
-  fn json_fields(view self) -> Result<List<(String, String)>, Rejection> {
+  fn json_fields(view self) -> Result < List < (String, String) >, Rejection > {
     let body = self.json_body()?
-    var out = List<(String, String)>.new()
+    var out = List < (String, String) >.new()
     match body {
       Obj(members) => {
         for i in 0..members.len() {
@@ -365,13 +365,16 @@ pub struct Operation {
   parameters: List<Parameter>,
   /// the members of a JSON object body
   fields: List<Parameter>,
-  responses: List<(Int, String)>,
+  responses: List < (Int, String) >,
 }
 
 pub fn operation(summary: view String) -> Operation {
   return Operation {
-    summary: summary.clone(), tags: List<String>.new(), parameters: List<Parameter>.new(),
-    fields: List<Parameter>.new(), responses: List<(Int, String)>.new(),
+    summary: summary.clone(),
+    tags: List<String>.new(),
+    parameters: List<Parameter>.new(),
+    fields: List<Parameter>.new(),
+    responses: List < (Int, String) >.new(),
   }
 }
 
@@ -525,7 +528,7 @@ pub struct Stack<S> { layers: List<Layer<S>> }
 
 pub fn stack<S>() -> Stack<S> { return Stack<S> { layers: List<Layer<S>>.new() } }
 
-impl<S> Stack<S> {
+impl < S > Stack<S> {
   /// `layer` runs inside the ones already in the stack.
   fn with(self, layer: Layer<S>) -> Stack<S> {
     var out = move self
