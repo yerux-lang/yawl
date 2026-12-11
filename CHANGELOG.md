@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.1
+
+- Reject duplicate WebSocket Origin fields and enforce acceptable origins before running upgrade middleware.
+- Reject duplicate or contradictory browser metadata in `Layer.SameOrigin`.
+
 ## 0.9.0
 
 - `Layer.SameOrigin`: refuses cross-site requests that change something (CSRF).

@@ -260,3 +260,5 @@ CORS preflight checks the buffered route selected by the requested method, and v
 and requested header names before permitting it. Buffered 429 responses from the rate layer carry
 `Retry-After` in whole seconds. Wrap the rate layer in CORS if browsers should receive CORS headers on
 those responses. Streaming routes share the quota when their callbacks use the same `RateLimit`.
+
+See the [security policy](SECURITY.md) for deployment assumptions and private reporting.

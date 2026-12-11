@@ -859,8 +859,17 @@ fn following<S>(next: view Next<S>) -> Next<S> {
   return Next<S> { table: next.table.clone(), chain: move chain, entry: next.entry, at: next.at + 1 }
 }
 
+fn count_header(req: view Request, name: view String) -> Int {
+  var count = 0
+  for i in 0..req.headers.len() {
+    if req.headers.at(i).0.to_lower().eq(name) { count = count + 1 }
+  }
+  return count
+}
+
 // no Origin (not a browser), the server's own, or one of `allow_socket_origin`
 fn allowed_socket<S>(table: view Router<S>, req: view Request) -> Bool {
+  if count_header(req, "origin") > 1 { return false }
   let origin = match req.header("origin") {
     Some(value) => { value.to_lower() }
     None => { return true }
@@ -1022,20 +1031,25 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
   }
 }
 
-// `Sec-Fetch-Site` says it when the browser is recent; otherwise `Origin` against `Host`
+// Reject conflicting browser metadata. Explicitly trusted origins may opt in to cross-site POSTs.
 fn cross_site(req: view Request, trusted: view List<String>) -> Bool {
   if req.method.eq("GET") || req.method.eq("HEAD") || req.method.eq("OPTIONS") { return false }
-  let origin = req.header("origin").unwrap_or(String.new()).to_lower()
-  for i in 0..trusted.len() {
-    if !origin.is_empty() && trusted.at(i).to_lower().eq(origin) { return false }
+  if count_header(req, "origin") > 1 || count_header(req, "sec-fetch-site") > 1 { return true }
+  match req.header("origin") {
+    Some(value) => {
+      let origin = value.to_lower()
+      if origin.is_empty() { return true }
+      for i in 0..trusted.len() {
+        if trusted.at(i).to_lower().eq(origin) { return false }
+      }
+      if !server.same_origin(req.raw()) { return true }
+    }
+    None => {}
   }
   match req.header("sec-fetch-site") {
     Some(site) => { return !(site.eq("same-origin") || site.eq("none")) }
-    None => {}
+    None => { return false }
   }
-  if origin.is_empty() { return false }
-  let host = req.header("host").unwrap_or(String.new()).to_lower()
-  return !(origin.eq("http://{host}") || origin.eq("https://{host}"))
 }
 
 fn usable_id(id: view String) -> Bool {
@@ -1405,6 +1419,7 @@ impl < S > server.Handler for App<S> {
         }
         var req = request_of(raw, move query)
         set_match(req, found, self.table.get().entries.at(found.id).pattern)
+        if !allowed_socket(self.table.get(), req) { return false }
         // anything but 101 is answered again by `handle`, with the refusal of the layer
         let answer = self.run(req, found.id)
         return answer.status == 101

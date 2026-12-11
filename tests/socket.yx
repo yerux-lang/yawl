@@ -47,4 +47,6 @@ test "a token and the origin are checked before the upgrade" {
   var foreign = handshake("Authorization: Bearer good")
   foreign.push(String.from("Origin: https://evil.example"))
   assert(client.send("GET", "/private", foreign, "").status == 403)
+  good.push(String.from("Origin: https://app.example"))
+  assert(client.send("GET", "/private", good, "").status == 403)
 }

@@ -79,3 +79,10 @@ test "every problem is reported with its path" {
   assert(client.send("POST", "/books", json_type(), "[1]").status == 422)
   assert(client.send("POST", "/books", List<String>.new(), "[1]").status == 415)
 }
+
+test "the JSON extractor returns 400 for malformed or overly deep data" {
+  let client = testing.client(site())
+  assert(client.send("POST", "/books", json_type(), "[").status == 400)
+  let deep = "{text.repeat("[", 202)}0{text.repeat("]", 202)}"
+  assert(client.send("POST", "/books", json_type(), deep).status == 400)
+}

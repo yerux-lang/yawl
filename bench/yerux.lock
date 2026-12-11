@@ -6,7 +6,7 @@ dependencies = ["yawl"]
 
 [[package]]
 name = "yawl"
-version = "0.9.0"
+version = "0.9.1"
 kind = "path"
 source = ".."
 dependencies = []

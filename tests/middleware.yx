@@ -152,6 +152,12 @@ test "SameOrigin refuses what a page of another site would send" {
   var foreign = List<String>.new()
   foreign.push(String.from("Origin: https://evil.example"))
   assert(client.send("GET", "/", foreign, "").status == 200)
+  foreign.push(String.from("Sec-Fetch-Site: same-origin"))
+  assert(client.send("POST", "/", foreign, "").status == 403)
+  var duplicate = List<String>.new()
+  duplicate.push(String.from("Origin: https://localhost"))
+  duplicate.push(String.from("Origin: https://localhost"))
+  assert(client.send("POST", "/", duplicate, "").status == 403)
 }
 
 fn post_from(client: view testing.Client<Nothing>, line: view String) -> Int {
