@@ -1,6 +1,8 @@
 # Changelog
 
-## 1.0.0 (not released)
+## 1.0.0-rc1
+
+Release candidate: 1.0.0 follows after a round of fuzzing.
 
 - API stability policy ([docs/STABILITY.md](docs/STABILITY.md)), with the surface in `docs/API.txt` checked by
   `check.sh`, and a [migration guide](docs/MIGRATION.md).
