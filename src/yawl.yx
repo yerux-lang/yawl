@@ -651,11 +651,9 @@ pub struct Router<S> {
   layers: List<Layer<S>>,
   /// the layers of the whole router: they also see the requests no route takes
   outer: List<Int>,
-  fallbacks: List<shared fn(view S, mut Request) -> Result<Response,
-  Rejection>>,
+  fallbacks: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
   /// what answers a known path asked with a method it does not have
-  refusals: List<shared fn(view S, mut Request) -> Result<Response,
-  Rejection>>,
+  refusals: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
   /// extra origins for the WebSocket routes
   origins: List<String>,
 }
