@@ -1,6 +1,6 @@
 # Getting started
 
-From nothing to a tested JSON API. You need Linux and Yerux 3.1.1 or newer. No C compiler is needed.
+From nothing to a tested JSON API. You need Linux and Yerux 3.1.1 or newer.
 
 ## 1. Install Yerux and Yawl
 

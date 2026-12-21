@@ -40,7 +40,7 @@ def esc(s):
 
 
 def highlight(code, lang):
-    if lang not in ("", "yerux", "yx", "rust"):
+    if lang not in ("", "yerux", "yx"):
         return esc(code)
     out = []
     token = re.compile(r'(//[^\n]*)|("(?:\\.|[^"\\\n])*")|(\b\d[\d_]*(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|(\s+|.)', re.S)

@@ -145,7 +145,7 @@ cannot capture, so Yawl cannot build arguments from a handler's signature.
 
 ## Performance and TLS
 
-In process, one thread and the C backend answer about 268 000 plain requests per second; over loopback with 64
+In process, one thread answers about 268 000 plain requests per second; over loopback with 64
 kept connections, about 170 000. Conditions and the other cases are in [benchmarks](docs/BENCHMARKS.md).
 
 Yerux's standard library has no TLS, so Yawl does not serve HTTPS: put a reverse proxy in front.

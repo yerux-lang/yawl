@@ -1,6 +1,6 @@
 # Benchmarks
 
-Measured on 2026-12-11 with Yerux 2.1.2 (C backend) on a 12-thread AMD Ryzen 5 4600H laptop running Linux. Client
+Measured on 2026-12-11 with Yerux 2.1.2 on a 12-thread AMD Ryzen 5 4600H laptop running Linux. Client
 and server share the machine, so these figures say how Yawl compares with itself between versions, not with
 another framework measured elsewhere.
 
