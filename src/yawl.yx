@@ -11,8 +11,10 @@
 //   }
 //
 // The router is built once and shared by the workers: handlers and middleware are `shared fn` values.
+import std.base64
 import std.compress
 import std.crypto
+import std.hash
 import std.http.server
 import std.websocket
 import std.json
@@ -96,6 +98,146 @@ pub fn json_lines(values: view List<json.Value>) -> Response {
 /// A signed `HttpOnly` cookie; false when the name, the value or the key cannot be used.
 pub fn set_signed_cookie(answer: mut Response, name: view String, value: view String, key: view String) -> Bool {
   return server.set_signed_session_cookie(answer, name, value, key)
+}
+
+/// A cookie to send with `set_cookie`. It starts with the safest settings (`Path=/`, `HttpOnly`, `SameSite=Lax`, no
+/// `Secure`): turn each on or off with the methods.
+pub struct Cookie {
+  name: String,
+  value: String,
+  path: String,
+  domain: String,
+  max_age: Option<Int>,
+  secure: Bool,
+  http_only: Bool,
+  same_site: String,
+}
+
+pub fn cookie(name: view String, value: view String) -> Cookie {
+  return Cookie {
+    name: name.clone(),
+    value: value.clone(),
+    path: String.from("/"),
+    domain: String.new(),
+    max_age: None,
+    secure: false,
+    http_only: true,
+    same_site: String.from("Lax"),
+  }
+}
+
+impl Cookie {
+  fn path(self, path: view String) -> Cookie {
+    var out = move self
+    out.path = path.clone()
+    return move out
+  }
+
+  /// A `Domain` makes the cookie reach every subdomain; leave it out for the exact host.
+  fn domain(self, domain: view String) -> Cookie {
+    var out = move self
+    out.domain = domain.clone()
+    return move out
+  }
+
+  /// Seconds the browser keeps it; without one it ends with the browser session.
+  fn max_age(self, seconds: Int) -> Cookie {
+    var out = move self
+    out.max_age = Some(seconds)
+    return move out
+  }
+
+  /// Only over HTTPS. Needed behind a TLS proxy, and by `same_site("None")` and the `__Host-` prefix.
+  fn secure(self) -> Cookie {
+    var out = move self
+    out.secure = true
+    return move out
+  }
+
+  /// Lets scripts of the page read it (`HttpOnly` is on by default).
+  fn script_readable(self) -> Cookie {
+    var out = move self
+    out.http_only = false
+    return move out
+  }
+
+  /// "Strict", "Lax" or "None" (`set_cookie` refuses any other, and "None" without `secure`).
+  fn same_site(self, mode: view String) -> Cookie {
+    var out = move self
+    out.same_site = mode.clone()
+    return move out
+  }
+}
+
+fn cookie_token(text: view String) -> Bool {
+  if text.is_empty() || text.len() > 256 { return false }
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    let separator = b == 40 || b == 41 || b == 44 || b == 47 || b == 58 || b == 59 || b == 60 || b == 61 || b == 62 || b == 63 || b == 64 || b == 91 || b == 92 || b == 93 || b == 123 || b == 125 || b == 34
+    if b <= 32 || b >= 127 || separator { return false }
+  }
+  return true
+}
+
+fn cookie_value_ok(text: view String) -> Bool {
+  if text.len() > 4096 { return false }
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    if b < 33 || b > 126 || b == 34 || b == 44 || b == 59 || b == 92 { return false }
+  }
+  return true
+}
+
+// no control character and no `;`, so that an attribute cannot carry another one
+fn cookie_attribute_ok(text: view String) -> Bool {
+  if text.len() > 256 { return false }
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    if b < 32 || b == 127 || b == 59 { return false }
+  }
+  return true
+}
+
+fn cookie_line(c: view Cookie, value: view String, max_age: Option<Int>) -> Option<String> {
+  if !cookie_token(c.name) || !cookie_value_ok(value) || !cookie_attribute_ok(c.path) || !cookie_attribute_ok(c.domain) { return None }
+  if !(c.same_site.eq("Strict") || c.same_site.eq("Lax") || c.same_site.eq("None")) { return None }
+  if c.same_site.eq("None") && !c.secure { return None }
+  if c.name.starts_with("__Secure-") && !c.secure { return None }
+  if c.name.starts_with("__Host-") && !(c.secure && c.path.eq("/") && c.domain.is_empty()) { return None }
+  var line = "{c.name}={value}"
+  if !c.path.is_empty() { line.push_str("; Path={c.path}") }
+  if !c.domain.is_empty() { line.push_str("; Domain={c.domain}") }
+  match max_age {
+    Some(seconds) => { line.push_str("; Max-Age={seconds}") }
+    None => {}
+  }
+  if c.secure { line.push_str("; Secure") }
+  if c.http_only { line.push_str("; HttpOnly") }
+  line.push_str("; SameSite={c.same_site}")
+  return Some(move line)
+}
+
+/// Adds a `Set-Cookie` header. False (and nothing added) when a name, value or attribute could not be sent safely, when
+/// `SameSite=None` or a `__Secure-` name lacks `secure`, or when a `__Host-` name lacks `secure`, `Path=/` or has a domain.
+pub fn set_cookie(answer: mut Response, c: view Cookie) -> Bool {
+  match cookie_line(c, c.value, c.max_age) {
+    Some(line) => {
+      server.add_header(answer, "Set-Cookie", line)
+      return true
+    }
+    None => { return false }
+  }
+}
+
+/// Asks the browser to forget a cookie: send the same `path` (and domain) it was set with.
+pub fn clear_cookie(answer: mut Response, c: view Cookie) -> Bool {
+  match cookie_line(c, "", Some(0)) {
+    Some(line) => {
+      server.add_header(answer, "Set-Cookie", line)
+      return true
+    }
+    None => { return false }
+  }
 }
 
 /// A type that can be the answer of a request.
@@ -268,13 +410,60 @@ impl Request {
   fn bearer(view self) -> Result<String, Rejection> {
     match self.header("authorization") {
       Some(value) => {
-        if value.starts_with("Bearer ") && value.len() > 7 { return Ok(value.slice(7, value.len())) }
+        if value.len() > 7 && value.slice(0, 7).to_lower().eq("bearer ") { return Ok(String.from(value.slice(7, value.len()).trim())) }
       }
       None => {}
     }
     var answer = server.text(401, "Missing bearer token")
     server.add_header(answer, "WWW-Authenticate", "Bearer")
     return Err(reject_with(move answer))
+  }
+
+  /// The user and password of `Authorization: Basic ..`; 401 with a `WWW-Authenticate` challenge when the header is
+  /// absent or cannot be read. Compare the password with `crypto.verify_password` or `crypto.constant_time_eq`.
+  fn basic_auth(view self) -> Result < (String, String), Rejection > {
+    var answer = server.text(401, "Missing or invalid basic credentials")
+    server.add_header(answer, "WWW-Authenticate", "Basic realm=\"restricted\", charset=\"UTF-8\"")
+    match self.header("authorization") {
+      Some(value) => {
+        if value.len() > 6 && value.slice(0, 6).to_lower().eq("basic ") {
+          match base64.decode(value.slice(6, value.len()).trim()) {
+            Ok(pair) => {
+              let colon = pair.find(":")
+              if colon > 0 { return Ok((pair.slice(0, colon), pair.slice(colon + 1, pair.len()))) }
+            }
+            Err(_) => {}
+          }
+        }
+      }
+      None => {}
+    }
+    return Err(reject_with(move answer))
+  }
+
+  /// Milliseconds left of the `Timeout` layer of this request; None without one. A handler cannot be interrupted, so a
+  /// long one asks this between its steps (or `check_deadline`) and stops by itself.
+  fn remaining_ms(view self) -> Option<Int> {
+    if !self.extensions.contains("deadline_ns") { return None }
+    var at = 0
+    if !self.extensions.vals.at(self.extensions.find("deadline_ns")).parse_int(at) { return None }
+    let left = (at - time.monotonic_ns()) / 1000000
+    if left < 0 { return Some(0) }
+    return Some(left)
+  }
+
+  /// True once the `Timeout` of this request has passed.
+  fn expired(view self) -> Bool {
+    match self.remaining_ms() {
+      Some(left) => { return left == 0 }
+      None => { return false }
+    }
+  }
+
+  /// `req.check_deadline()?` ends a handler with 408 once its `Timeout` has passed: the way a slow handler is cut short.
+  fn check_deadline(view self) -> Result<Bool, Rejection> {
+    if self.expired() { return Err(reject(408, "request timed out")) }
+    return Ok(true)
   }
 
   /// The body as JSON: 415 without the content type, 400 when it does not parse.
@@ -348,7 +537,7 @@ impl Request {
 
   fn multipart(view self) -> Result<List<server.Part>, Rejection> {
     if !media_type(self.content_type()).eq("multipart/form-data") {
-      return Err(reject(400, "expected multipart/form-data"))
+      return Err(reject(415, "Expected request with `Content-Type: multipart/form-data`"))
     }
     match server.multipart(self.raw(), 64) {
       Ok(parts) => { return Ok(move parts) }
@@ -524,6 +713,61 @@ test "fixed rate window permits requests again after the deadline" {
   assert(longer.retry_after_at(2001) == 2)
 }
 
+const CLIENTS: Int = 10000
+
+/// A fixed window for each client address (the `remote_addr` of the connection). Behind a reverse proxy every request
+/// comes from the proxy: use `Layer.Rate` there, or limit in the proxy. The table holds 10 000 addresses; when it is
+/// full of live windows, a new address is refused (429) until some end.
+pub struct ClientLimits { seen: Locked<Map<String, Window>>, maximum: Int, duration_ms: Int }
+
+pub fn rate_limit_per_client(maximum: Int, duration_ms: Int) -> ClientLimits {
+  assert(maximum > 0 && duration_ms > 0)
+  return ClientLimits { seen: Locked.new(Map<String, Window>.new()), maximum: maximum, duration_ms: duration_ms }
+}
+
+impl ClientLimits {
+  fn retry_after(view self, client: view String) -> Int { return self.retry_after_at(client, time.monotonic_ns() / 1000000) }
+
+  /// Consume a request of `client`, or return the whole seconds until its window ends, rounded up.
+  fn retry_after_at(view self, client: view String, now: Int) -> Int {
+    let maximum = self.maximum
+    let duration = self.duration_ms
+    return self.seen.with(|seen| {
+      var at = seen.find(client)
+      if at < 0 {
+        if seen.len() >= CLIENTS {
+          var gone = List<String>.new()
+          for i in 0..seen.len() {
+            if now - seen.vals.at(i).started_ms >= duration || now < seen.vals.at(i).started_ms { gone.push(seen.keys.at(i).clone()) }
+          }
+          for i in 0..gone.len() { let _ = seen.remove(gone.at(i)) }
+          if seen.len() >= CLIENTS { return 1 + (duration - 1) / 1000 }
+        }
+        seen.insert(client.clone(), Window { started_ms: now, used: 1 })
+        return 0
+      }
+      var elapsed = 0
+      if now > seen.vals.at(at).started_ms { elapsed = now - seen.vals.at(at).started_ms }
+      if elapsed >= duration {
+        seen.vals[at].started_ms = now
+        seen.vals[at].used = 0
+        elapsed = 0
+      }
+      if seen.vals.at(at).used >= maximum { return 1 + (duration - elapsed - 1) / 1000 }
+      seen.vals[at].used = seen.vals.at(at).used + 1
+      return 0
+    })
+  }
+}
+
+test "each client has its own window" {
+  let limits = rate_limit_per_client(1, 100)
+  assert(limits.retry_after_at("a", 1000) == 0)
+  assert(limits.retry_after_at("b", 1000) == 0)
+  assert(limits.retry_after_at("a", 1050) == 1)
+  assert(limits.retry_after_at("a", 1100) == 0)
+}
+
 /// How many requests may run at once: one more is answered 503 at once (load shedding). Share it to count across
 /// routes.
 pub struct Gate { active: Atomic<Int>, maximum: Int }
@@ -637,12 +881,19 @@ pub enum Layer<S> {
   Count(Shared<Metrics>),
   /// logs method, path, status and time of every request
   Trace,
-  /// 408 instead of an answer that took longer, in milliseconds (the handler is not interrupted)
+  /// 408 instead of an answer that took longer, in milliseconds. The handler is not interrupted (a thread cannot be
+  /// stopped), but it can stop itself: `req.expired()`, `req.remaining_ms()` and `req.check_deadline()?`.
   Timeout(Int),
   /// 413 for a larger body, in bytes
   BodyLimit(Int),
   Cors(CorsRules),
   Rate(Shared<RateLimit>),
+  /// 429 for a client address that used up its own quota (see `rate_limit_per_client`)
+  ClientRate(Shared<ClientLimits>),
+  /// A strong `ETag` (a hash of the body) on 200 answers to GET and HEAD that have none, and 304 without a body when
+  /// the request's `If-None-Match` has it. Put it inside `Gzip`, so that it hashes the plain body. Bodies over 1 MiB and
+  /// answers that set a cookie are left alone.
+  ETag,
   Gzip,
   /// Reads a request body sent with `Content-Encoding: gzip` (415 for another encoding, 400 for a broken stream) and
   /// gives the handler the plain bytes. The number is the most plain bytes accepted (413 beyond it): the size of the
@@ -680,6 +931,13 @@ impl < S > Stack<S> {
     out.layers.push(move layer)
     return move out
   }
+}
+
+/// Headers that make browsers safer, as a stack to `wrap`: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+/// `Referrer-Policy: no-referrer` and `Cross-Origin-Opener-Policy: same-origin`. Add `Strict-Transport-Security` with
+/// `Layer.SetHeader` once the site is served over HTTPS, and a `Content-Security-Policy` that fits your pages.
+pub fn secure_headers<S>() -> Stack<S> {
+  return stack<S>().with(Layer<S>.SetHeader(String.from("X-Content-Type-Options"), String.from("nosniff"))).with(Layer<S>.SetHeader(String.from("X-Frame-Options"), String.from("DENY"))).with(Layer<S>.SetHeader(String.from("Referrer-Policy"), String.from("no-referrer"))).with(Layer<S>.SetHeader(String.from("Cross-Origin-Opener-Policy"), String.from("same-origin")))
 }
 
 pub struct Entry<S> { method: String, pattern: String, target: Target<S>, layers: List<Int>, doc: Option<Operation> }
@@ -857,6 +1115,7 @@ impl < S > Router<S> {
     match self.layers.at(id) {
       Bearer(_) => { guards = true }
       Rate(_) => { guards = true }
+      ClientRate(_) => { guards = true }
       _ => {}
     }
     for i in 0..self.entries.len() {
@@ -1024,6 +1283,14 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
     }
     Timeout(limit_ms) => {
       let started = time.monotonic_ns()
+      // the earliest deadline of the nested layers wins
+      let deadline = started + limit_ms * 1000000
+      var earlier = true
+      if req.extensions.contains("deadline_ns") {
+        var kept = 0
+        if req.extensions.vals.at(req.extensions.find("deadline_ns")).parse_int(kept) && kept <= deadline { earlier = false }
+      }
+      if earlier { req.extensions.insert(String.from("deadline_ns"), "{deadline}") }
       let answer = step(table, state, req, rest)
       if (time.monotonic_ns() - started) / 1000000 > limit_ms { return server.empty(408) }
       return move answer
@@ -1046,6 +1313,36 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
       }
       return step(table, state, req, rest)
     }
+    ClientRate(limits) => {
+      let who = req.remote_addr().unwrap_or(String.new())
+      let wait = limits.get().retry_after(who)
+      if wait > 0 {
+        var answer = server.text(429, "request rate exceeded")
+        server.add_header(answer, "Retry-After", "{wait}")
+        return move answer
+      }
+      return step(table, state, req, rest)
+    }
+    ETag => {
+      var answer = step(table, state, req, rest)
+      if !(req.method.eq("GET") || req.method.eq("HEAD")) || answer.status != 200 { return move answer }
+      if answer.body.is_empty() || answer.body.len() > 1048576 { return move answer }
+      if answer_header(answer, "etag").is_some() || answer_header(answer, "set-cookie").is_some() { return move answer }
+      let tag = "\"{hash.sha256(answer.body).slice(0, 32)}\""
+      if etag_listed(req, tag) {
+        var same = server.empty(304)
+        server.add_header(same, "ETag", tag)
+        for i in 0..answer.headers.len() {
+          let name = answer.headers.at(i).0.to_lower()
+          if name.eq("cache-control") || name.eq("vary") || name.eq("access-control-allow-origin") {
+            server.add_header(same, answer.headers.at(i).0, answer.headers.at(i).1)
+          }
+        }
+        return move same
+      }
+      server.add_header(answer, "ETag", tag)
+      return move answer
+    }
     Decompress(limit) => {
       var coding = String.new()
       var count = 0
@@ -1060,6 +1357,12 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
         return server.text(415, "unsupported Content-Encoding")
       }
       if req.body.is_empty() { return server.text(400, "empty gzip body") }
+      // the last four bytes say how big the plain body is: refuse a bomb before inflating it
+      if req.body.len() >= 18 && req.body.byte(0) == 31 && req.body.byte(1) == 139 {
+        let at = req.body.len() - 4
+        let declared = req.body.byte(at) + req.body.byte(at + 1) * 256 + req.body.byte(at + 2) * 65536 + req.body.byte(at + 3) * 16777216
+        if declared > limit { return server.text(413, "length limit exceeded") }
+      }
       match compress.gunzip(req.body) {
         Ok(plain) => {
           if plain.len() > limit { return server.text(413, "length limit exceeded") }
@@ -1135,6 +1438,26 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
     }
     FromFn(around) => { return around(state, req, rest) }
   }
+}
+
+fn answer_header(answer: view Response, name: view String) -> Option<String> {
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.to_lower().eq(name) { return Some(answer.headers.at(i).1.clone()) }
+  }
+  return None
+}
+
+// does If-None-Match name `tag` (weak or not), or `*`?
+fn etag_listed(req: view Request, tag: view String) -> Bool {
+  let value = match req.header("if-none-match") { Some(v) => { move v } None => { return false } }
+  let items = value.split(",")
+  for i in 0..items.len() {
+    var item = String.from(items.at(i).trim())
+    if item.eq("*") { return true }
+    if item.starts_with("W/") { item = item.slice(2, item.len()) }
+    if item.eq(tag) { return true }
+  }
+  return false
 }
 
 // Reject conflicting browser metadata. Explicitly trusted origins may opt in to cross-site POSTs.

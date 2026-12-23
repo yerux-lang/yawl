@@ -40,15 +40,16 @@ fn main() {
 | `.with_state(s)` | `yawl.app(s, move r)`; handlers receive `view S`; what changes lives in `Locked` or `Atomic` fields |
 | `Path`, `Query`, `Json`, `Form`, `Multipart` | `req.param` / `param_int`, `req.query_param` / `req.query`, `req.json_body()`, `req.form()`, `req.multipart()` |
 | `Query<T>`, `Form<T>` | `derive FromForm for T`, then `T.from_form(req.query)?` |
-| headers, `CookieJar`, bearer | `req.header`, `req.cookie`, `req.bearer()?` |
+| headers, `CookieJar`, bearer, `TypedHeader<Authorization<Basic>>` | `req.header`, `req.cookie`, `req.bearer()?`, `req.basic_auth()?`; `yawl.cookie(n, v)` with `set_cookie` / `clear_cookie`; `set_signed_cookie` (signed, readable; `std.crypto` has no authenticated encryption for private cookies) |
 | `Json<T>` | `T.from_form(req.json_fields()?)?` with `derive FromForm` (flat objects) |
 | auth middleware | `yawl.Layer<S>.Bearer(verify)`, then `req.subject()?` |
 | `utoipa` | `r.doc(yawl.operation(..))`, `r.serve_openapi(path, title, version)` |
 | `Rejection`, `(StatusCode, String)` | `Result<yawl.Response, yawl.Rejection>`, `yawl.reject(code, message)`, `reject_json(code, message)`, `reject_with(response)` |
 | `IntoResponse` | the trait `yawl.IntoResponse`; for your errors, write `rejection_from_your_error` and use `?` |
-| `.layer(..)`, `.route_layer(..)` | `r.layer(yawl.Layer<S>.Trace)`, `r.route_layer(..)`: `Trace`, `Timeout(ms)`, `BodyLimit(bytes)`, `Cors(yawl.cors(origin))`, `SameOrigin(origins)`, `SetHeader(n, v)`, `FromFn(f)`, `Rate(Shared.new(yawl.rate_limit(max, window_ms)))`, `Gzip`, `Decompress(max_bytes)`, `Concurrency(Shared.new(yawl.concurrency_limit(n)))` |
+| `.layer(..)`, `.route_layer(..)` | `r.layer(yawl.Layer<S>.Trace)`, `r.route_layer(..)`: `Trace`, `Timeout(ms)`, `BodyLimit(bytes)`, `Cors(yawl.cors(origin))`, `SameOrigin(origins)`, `SetHeader(n, v)`, `FromFn(f)`, `Rate(Shared.new(yawl.rate_limit(max, window_ms)))`, `ClientRate(Shared.new(yawl.rate_limit_per_client(max, window_ms)))`, `ETag`, `Gzip`, `Decompress(max_bytes)`, `Concurrency(Shared.new(yawl.concurrency_limit(n)))` |
 | `middleware::from_fn` | `fn f(state: view S, req: mut yawl.Request, next: view yawl.Next<S>) -> yawl.Response`, then `next.run(state, req)` |
 | `Extension` | `req.extensions` (`Map<String, String>`) |
+| `SetResponseHeader` presets | `r.wrap(yawl.secure_headers<S>())` |
 | `ServeDir` | `r.serve_dir("/assets", "assets")` |
 | `oneshot` in tests | `import yawl.testing`, `testing.client(app)` |
 
@@ -149,7 +150,11 @@ cannot capture, so Yawl cannot build arguments from a handler's signature.
 In process, one thread answers about 268 000 plain requests per second; over loopback with 64
 kept connections, about 170 000. Conditions and the other cases are in [benchmarks](docs/BENCHMARKS.md).
 
-Yerux's standard library has no TLS, so Yawl does not serve HTTPS: put a reverse proxy in front.
+Yerux's standard library has no TLS and no HTTP/2, and implementing either here would mean writing a cryptographic
+protocol stack inside a web framework, which nobody should trust without years of review. So Yawl serves HTTP/1.1
+on loopback and expects a reverse proxy (Caddy, nginx) to terminate TLS and speak HTTP/2 to browsers. Behind it,
+mark cookies `.secure()`, add `Strict-Transport-Security` with `Layer.SetHeader`, and remember that `remote_addr()` is
+the proxy's address.
 
 ## OpenAPI
 
@@ -195,10 +200,17 @@ at 1, 5, 10, 50, 100 and 500 ms, 1 and 5 s), so `histogram_quantile` gives perce
 
 `HEAD` is answered by the `GET` route, without a body, and a wrong method gets 405 with `Allow`.
 
-## Panics
+## Panics and slow handlers
 
-A handler should answer errors, not panic. With Yerux 2.1.0 a panic ends the worker that ran it, which is not
-replaced, and can end the process; the language fixes both after that release.
+A handler should answer errors, not panic. When one does, the server drops that connection and replaces the worker
+that ran it (a `Locked` it held stays poisoned), so the process lives on, but the client gets no answer. Yerux has
+no way to catch a panic and turn it into a 500, so Yawl has no catch-panic layer: return `Err(yawl.reject(..))`
+instead, and put a reverse proxy that answers 502 in front.
+
+A thread cannot be stopped from outside either, so `Layer.Timeout(ms)` cannot cancel a running handler: it
+answers 408 when the handler comes back late. The handler can cancel itself, because the layer gives each request a
+deadline: `req.check_deadline()?` between steps returns 408 at once when time is up, `req.expired()` and
+`req.remaining_ms()` ask without ending. Do this before each query or loop turn of a slow handler.
 
 ## WebSocket
 
@@ -235,11 +247,11 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 | Area | Covered | Pending or not possible yet |
 |---|---|---|
 | Routing | methods, `HEAD` for `GET` routes, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir, automatic `OPTIONS`, canonical-path redirect (trailing and doubled slashes) | mounting another service, typed paths |
-| Extractors | path, query (typed and repeated), form, multipart, JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed), bearer, matched path, request id, connection address | automatic injection by handler signature (no reflection), private (encrypted) cookies, raw byte streams |
-| Responses | text, HTML, JSON, NDJSON, status, headers, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
-| Middleware | metrics with latency histograms, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit, gzip, set header, bearer, request id, CSRF protection (`SameOrigin`), concurrency limit with load shedding, request decompression (gzip, bounded), server-side sessions (from `std.http.server`) | cancelling a late handler, catch-panic |
-| State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`), per-extractor custom rejections |
-| Serving | WebSocket routes, threads, graceful shutdown, in-process test client | TLS, HTTP/2, Unix sockets, WebSocket subprotocols and extensions |
+| Extractors | path, query (typed and repeated), form, multipart, JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed), bearer, basic credentials, matched path, request id, connection address, request deadline | automatic injection by handler signature (no reflection), private (encrypted) cookies, raw byte streams |
+| Responses | text, HTML, JSON, NDJSON, status, headers, cookies with attributes (`Secure`, `SameSite`, `__Host-` rules) and their removal, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
+| Middleware | metrics with latency histograms, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit (global and per client address), gzip, `ETag` with 304, secure headers preset, set header, bearer, request id, CSRF protection (`SameOrigin`), concurrency limit with load shedding, request decompression (gzip, bounded), server-side sessions (from `std.http.server`) | preempting a running handler and catch-panic (neither exists in the language: see Panics and slow handlers; a handler stops itself with `check_deadline`) |
+| State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`): a handler is a plain function value that cannot capture a projection of the state, so a state that holds several parts hands each to its handlers by field (`site.db`); per-extractor custom rejections |
+| Serving | WebSocket routes, threads, graceful shutdown, in-process test client | TLS and HTTP/2 (use a reverse proxy, see above), Unix sockets, WebSocket subprotocols and extensions |
 | Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat, issue tracker with uploads to disk | SQL database, templates, reverse proxy, OAuth |
 | Docs | this reference, getting started, cookbook, benchmarks, API stability, migration | per-topic guides |
 
@@ -254,7 +266,7 @@ CORS, compression and rate limiting, apply to buffered routes. Stream headers ar
 `yawl.serve_until(app, port, config, stop)` binds to loopback and returns after the shared
 `server.Stop` is requested and active workers have finished their current requests. The auth example exposes an
 authenticated stop endpoint. `Timeout` changes the status of a late buffered response after the handler
-returns. TLS termination, automatic extractor injection and per-client rate limiting are outside
+returns (see Panics and slow handlers). TLS termination and automatic extractor injection are outside
 the package scope.
 
 CORS preflight checks the buffered route selected by the requested method, and validates the origin

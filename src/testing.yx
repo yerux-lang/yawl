@@ -3,10 +3,34 @@ import yawl
 import std.http.server
 import std.json
 
-pub struct Client<S> { inner: server.TestClient<yawl.App<S>> }
+pub struct Client<S> {
+  inner: server.TestClient<yawl.App<S>>,
+  /// the cookies a browser would keep, when `keep_cookies` was asked
+  jar: Locked < List < (String, String) > >,
+  keep: Bool,
+}
 
 pub fn client<S>(site: yawl.App<S>) -> Client<S> {
-  return Client<S> { inner: server.test_client(move site) }
+  return Client<S> { inner: server.test_client(move site), jar: Locked.new(List < (String, String) >.new()), keep: false }
+}
+
+/// The body of an answer as JSON; Err with the reason when it is not.
+pub fn json_of(answer: view server.Response) -> Result<json.Value, json.Error> {
+  return json.parse(answer.body)
+}
+
+// "name=value; Path=/; Max-Age=0" as the name, the value and whether it asks to forget the cookie
+fn parse_set_cookie(line: view String) -> Option < (String, String, Bool) > {
+  let parts = line.split(";")
+  let first = String.from(parts.at(0).trim())
+  let equals = first.find("=")
+  if equals <= 0 { return None }
+  var gone = false
+  for i in 1..parts.len() {
+    let attribute = parts.at(i).trim().to_lower()
+    if attribute.eq("max-age=0") || attribute.starts_with("max-age=-") { gone = true }
+  }
+  return Some((first.slice(0, equals), first.slice(equals + 1, first.len()), gone))
 }
 
 /// A header of an answer, "" when it is not there.
@@ -18,15 +42,61 @@ pub fn header(answer: view server.Response, name: view String) -> String {
 }
 
 impl < S > Client<S> {
+  /// Remember the cookies the answers set and send them back, as a browser does (`Max-Age=0` forgets one). Attributes
+  /// such as `Secure` and `Path` are not checked: the jar is for following a session in a test.
+  fn keep_cookies(self) -> Client<S> {
+    var out = move self
+    out.keep = true
+    return move out
+  }
+
+  fn cookie_line(view self) -> String {
+    return self.jar.with(|jar| {
+      var line = String.new()
+      for i in 0..jar.len() {
+        if i > 0 { line.push_str("; ") }
+        line.push_str("{jar.at(i).0}={jar.at(i).1}")
+      }
+      return move line
+    })
+  }
+
+  fn remember(view self, answer: view server.Response) {
+    for i in 0..answer.headers.len() {
+      if !answer.headers.at(i).0.to_lower().eq("set-cookie") { continue }
+      match parse_set_cookie(answer.headers.at(i).1) {
+        Some(item) => {
+          self.jar.with(|jar| {
+            var kept = List < (String, String) >.new()
+            for j in 0..jar.len() {
+              if !jar.at(j).0.eq(item.0) { kept.push((jar.at(j).0.clone(), jar.at(j).1.clone())) }
+            }
+            if !item.2 { kept.push((item.0.clone(), item.1.clone())) }
+            jar.clear()
+            for j in 0..kept.len() { jar.push((kept.at(j).0.clone(), kept.at(j).1.clone())) }
+          })
+        }
+        None => {}
+      }
+    }
+  }
+
   /// `headers` are whole lines, `Name: value`.
   fn send(view self, method: view String, target: view String, headers: view List<String>, body: view String) -> server.Response {
     var raw = String.from("{method} {target} HTTP/1.1\r\nHost: localhost\r\n")
     for i in 0..headers.len() { raw.push_str("{headers.at(i)}\r\n") }
+    if self.keep {
+      let cookies = self.cookie_line()
+      if !cookies.is_empty() { raw.push_str("Cookie: {cookies}\r\n") }
+    }
     if !body.is_empty() || method.eq("POST") || method.eq("PUT") || method.eq("PATCH") { raw.push_str("Content-Length: {body.len()}\r\n") }
     raw.push_str("\r\n")
     raw.push_str(body)
     match self.inner.request(raw) {
-      Ok(answer) => { return move answer }
+      Ok(answer) => {
+        if self.keep { self.remember(answer) }
+        return move answer
+      }
       Err(problem) => { panic("test client: {problem}") }
     }
   }
@@ -43,6 +113,10 @@ impl < S > Client<S> {
 
   fn post_json(view self, target: view String, value: view json.Value) -> server.Response {
     return self.with_type("POST", target, "application/json", json.to_string(value))
+  }
+
+  fn put_json(view self, target: view String, value: view json.Value) -> server.Response {
+    return self.with_type("PUT", target, "application/json", json.to_string(value))
   }
 
   fn patch_json(view self, target: view String, value: view json.Value) -> server.Response {

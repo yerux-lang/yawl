@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `Layer.Timeout` now gives the request a deadline: `req.expired()`, `req.remaining_ms()` and `req.check_deadline()?` let a slow
+  handler stop itself with 408.
+- `yawl.cookie(..)`, `set_cookie`, `clear_cookie`: cookies with `Path`, `Domain`, `Max-Age`, `Secure`, `HttpOnly` and
+  `SameSite`, refused when unsafe (`;`, line breaks, `SameSite=None` without `Secure`, `__Host-` and `__Secure-` rules).
+- `Layer.ETag`: strong `ETag` and 304 for `If-None-Match`.
+- `Layer.ClientRate` with `yawl.rate_limit_per_client(n, ms)`: one quota per client address, in a bounded table.
+- `yawl.secure_headers<S>()`: a stack of browser-hardening headers.
+- `req.basic_auth()`: `Authorization: Basic` with a 401 challenge.
+- Testing: `Client.keep_cookies()`, `put_json`, `testing.json_of`.
+- Security: `Decompress` refuses a gzip body whose declared size is over the limit before inflating it; the
+  `Bearer` scheme is matched without regard to case; `req.multipart()` answers 415 (was 400) for another content type.
+- README: what Yerux cannot offer (catch-panic, preempting a handler, TLS, HTTP/2, private cookies, substates) and why.
+
 - `Layer.Decompress(max)`: gzip request bodies are inflated for the handler (415 for other encodings, 400 for
   a broken stream, 413 past `max` plain bytes).
 - `Layer.Concurrency` with `yawl.concurrency_limit(n)`: 503 with `Retry-After` when `n` requests are running.

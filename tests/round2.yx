@@ -1,0 +1,215 @@
+import yawl
+import testing
+import std.io
+import std.json
+import std.base64
+import std.compress
+
+struct Site { name: String }
+
+fn hello(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("hello from {site.name}"))
+}
+
+fn slow_steps(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var steps = 0
+  while steps < 20 {
+    req.check_deadline()?
+    io.sleep_ms(10)
+    steps = steps + 1
+  }
+  return Ok(yawl.text("done {steps}"))
+}
+
+fn untimed(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  if req.remaining_ms().is_some() || req.expired() { return Ok(yawl.text("has deadline")) }
+  return Ok(yawl.text("no deadline"))
+}
+
+fn login(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var answer = yawl.text("in")
+  let _ = yawl.set_cookie(answer, yawl.cookie("sid", "abc123").max_age(60))
+  return Ok(move answer)
+}
+
+fn logout(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var answer = yawl.text("out")
+  let _ = yawl.clear_cookie(answer, yawl.cookie("sid", ""))
+  return Ok(move answer)
+}
+
+fn whoami(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text(req.cookie("sid").unwrap_or(String.from("nobody"))))
+}
+
+fn admin(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let pair = req.basic_auth()?
+  if !pair.1.eq("s3cret") { return Err(yawl.reject(403, "no")) }
+  return Ok(yawl.text("hi {pair.0}"))
+}
+
+fn echo(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("{req.body.len()}"))
+}
+
+fn page(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var answer = yawl.html("<p>stable</p>")
+  yawl.header(answer, "Cache-Control", "max-age=60")
+  return Ok(move answer)
+}
+
+fn app() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get("/", hello)
+  routes.get("/steps", slow_steps)
+  routes.get("/untimed", untimed)
+  routes.post("/login", login)
+  routes.post("/logout", logout)
+  routes.get("/me", whoami)
+  routes.get("/admin", admin)
+  routes.post("/echo", echo)
+  routes.get("/page", page)
+  routes.route_wrap(yawl.stack<Site>().with(yawl.Layer<Site>.ETag))
+  routes.layer(yawl.Layer<Site>.Timeout(60))
+  routes.wrap(yawl.secure_headers<Site>())
+  return yawl.app(Site { name: String.from("r2") }, move routes)
+}
+
+test "a handler that checks its deadline stops by itself" {
+  let client = testing.client(app())
+  let answer = client.get("/steps")
+  assert(answer.status == 408)
+  assert(client.get("/").status == 200)
+}
+
+test "secure headers are on every answer, errors included" {
+  let client = testing.client(app())
+  for target in ["/", "/missing"] {
+    let answer = client.get(target)
+    assert(testing.header(answer, "X-Content-Type-Options").eq("nosniff"))
+    assert(testing.header(answer, "X-Frame-Options").eq("DENY"))
+    assert(testing.header(answer, "Referrer-Policy").eq("no-referrer"))
+  }
+}
+
+test "cookies carry attributes and are forgotten with the same path" {
+  let client = testing.client(app())
+  let set = testing.header(client.send("POST", "/login", List<String>.new(), ""), "Set-Cookie")
+  assert(set.eq("sid=abc123; Path=/; Max-Age=60; HttpOnly; SameSite=Lax"))
+  let cleared = testing.header(client.send("POST", "/logout", List<String>.new(), ""), "Set-Cookie")
+  assert(cleared.eq("sid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"))
+}
+
+test "cookies that could not be sent safely are refused" {
+  var answer = yawl.text("x")
+  assert(!yawl.set_cookie(answer, yawl.cookie("a b", "v")))
+  assert(!yawl.set_cookie(answer, yawl.cookie("a", "v;Domain=evil")))
+  assert(!yawl.set_cookie(answer, yawl.cookie("a", "v\r\nX: y")))
+  assert(!yawl.set_cookie(answer, yawl.cookie("a", "v").path("/;x")))
+  assert(!yawl.set_cookie(answer, yawl.cookie("a", "v").same_site("None")))
+  assert(!yawl.set_cookie(answer, yawl.cookie("a", "v").same_site("Loose")))
+  assert(!yawl.set_cookie(answer, yawl.cookie("__Host-a", "v").secure().domain("example.org")))
+  assert(!yawl.set_cookie(answer, yawl.cookie("__Secure-a", "v")))
+  assert(answer.headers.len() == 1)
+  assert(yawl.set_cookie(answer, yawl.cookie("__Host-a", "v").secure().same_site("None")))
+  assert(testing.header(answer, "Set-Cookie").eq("__Host-a=v; Path=/; Secure; HttpOnly; SameSite=None"))
+}
+
+test "the test client keeps a session when asked" {
+  let client = testing.client(app()).keep_cookies()
+  assert(client.get("/me").body.eq("nobody"))
+  assert(client.send("POST", "/login", List<String>.new(), "").status == 200)
+  assert(client.get("/me").body.eq("abc123"))
+  assert(client.send("POST", "/logout", List<String>.new(), "").status == 200)
+  assert(client.get("/me").body.eq("nobody"))
+  let plain = testing.client(app())
+  assert(plain.send("POST", "/login", List<String>.new(), "").status == 200)
+  assert(plain.get("/me").body.eq("nobody"))
+}
+
+test "basic credentials are read, and refused with a challenge" {
+  let client = testing.client(app())
+  let none = client.get("/admin")
+  assert(none.status == 401)
+  assert(testing.header(none, "WWW-Authenticate").starts_with("Basic "))
+  var good = List<String>.new()
+  good.push("Authorization: basic {base64.encode("ana:s3cret")}")
+  assert(client.send("GET", "/admin", good, "").body.eq("hi ana"))
+  var bad = List<String>.new()
+  bad.push("Authorization: Basic !!!")
+  assert(client.send("GET", "/admin", bad, "").status == 401)
+  var nocolon = List<String>.new()
+  nocolon.push("Authorization: Basic {base64.encode("ana")}")
+  assert(client.send("GET", "/admin", nocolon, "").status == 401)
+  var wrong = List<String>.new()
+  wrong.push("Authorization: Basic {base64.encode("ana:nope")}")
+  assert(client.send("GET", "/admin", wrong, "").status == 403)
+}
+
+test "ETag answers 304 to a matching If-None-Match" {
+  let client = testing.client(app())
+  let first = client.get("/page")
+  let tag = testing.header(first, "ETag")
+  assert(first.status == 200 && tag.starts_with("\"") && tag.len() == 34)
+  var asked = List<String>.new()
+  asked.push("If-None-Match: W/\"zzz\", {tag}")
+  let again = client.send("GET", "/page", asked, "")
+  assert(again.status == 304 && again.body.is_empty())
+  assert(testing.header(again, "ETag").eq(tag))
+  assert(testing.header(again, "Cache-Control").eq("max-age=60"))
+  var other = List<String>.new()
+  other.push("If-None-Match: \"nope\"")
+  assert(client.send("GET", "/page", other, "").status == 200)
+  var star = List<String>.new()
+  star.push("If-None-Match: *")
+  assert(client.send("GET", "/page", star, "").status == 304)
+  // a login answer sets a cookie: no ETag, never 304
+  assert(testing.header(client.get("/"), "ETag").len() == 34)
+}
+
+test "the timeout gives a deadline only to the routes under it" {
+  let client = testing.client(app())
+  assert(client.get("/untimed").body.eq("has deadline"))
+  var bare = yawl.router<Site>()
+  bare.get("/untimed", untimed)
+  let plain = testing.client(yawl.app(Site { name: String.from("x") }, move bare))
+  assert(plain.get("/untimed").body.eq("no deadline"))
+}
+
+test "a gzip bomb is refused by its declared size before it is inflated" {
+  var routes = yawl.router<Site>()
+  routes.post("/echo", echo)
+  routes.wrap(yawl.stack<Site>().with(yawl.Layer<Site>.Decompress(1000)))
+  let client = testing.client(yawl.app(Site { name: String.from("x") }, move routes))
+  var plain = String.new()
+  for i in 0..5000 { plain.push_str("a") }
+  var headers = List<String>.new()
+  headers.push("Content-Encoding: gzip")
+  assert(client.send("POST", "/echo", headers, compress.gzip(plain)).status == 413)
+  assert(client.send("POST", "/echo", headers, compress.gzip("small")).body.eq("5"))
+}
+
+test "each client address has its own quota" {
+  var routes = yawl.router<Site>()
+  routes.get("/", hello)
+  routes.layer(yawl.Layer<Site>.ClientRate(Shared.new(yawl.rate_limit_per_client(2, 60000))))
+  let client = testing.client(yawl.app(Site { name: String.from("x") }, move routes))
+  assert(client.get("/").status == 200)
+  assert(client.get("/").status == 200)
+  let refused = client.get("/")
+  assert(refused.status == 429)
+  assert(testing.header(refused, "Retry-After").eq("60"))
+}
+
+fn who(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text(req.bearer()?))
+}
+
+test "the bearer scheme is case-insensitive" {
+  var routes = yawl.router<Site>()
+  routes.get("/", who)
+  let client = testing.client(yawl.app(Site { name: String.from("x") }, move routes))
+  var headers = List<String>.new()
+  headers.push("Authorization: bearer tok")
+  assert(client.send("GET", "/", headers, "").body.eq("tok"))
+}

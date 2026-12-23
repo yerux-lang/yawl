@@ -7,6 +7,7 @@ Each recipe is a whole program with its test: copy it into `src/main.yx` of the 
 - [Your own error type](#your-own-error-type)
 - [Protected routes](#protected-routes)
 - [Sign-in with a signed cookie](#sign-in-with-a-signed-cookie)
+- [Cookies with attributes, `ETag` and safe headers](#cookies-with-attributes-etag-and-safe-headers)
 - [Server-side sessions and CSRF](#server-side-sessions-and-csrf)
 - [Calls from a browser: CORS and a rate limit](#calls-from-a-browser-cors-and-a-rate-limit)
 - [Server-sent events](#server-sent-events)
@@ -141,7 +142,8 @@ fn main() {
 
 ## Sign-in with a signed cookie
 
-The visitor can read the cookie but not change it. Keep the key out of the source, and check the password before
+The visitor can read the cookie but not change it (it is signed with HMAC-SHA-256, not encrypted: do not put
+secrets in it, and Yerux's `std.crypto` has no authenticated encryption to make a private cookie). Keep the key out of the source, and check the password before
 signing (`crypto.verify_password` in `std.crypto`).
 
 ```yerux
@@ -188,6 +190,77 @@ test "the cookie signs the visitor in" {
 
 fn main() { let _ = yawl.serve(application(), 3000) }
 ```
+
+## Cookies with attributes, `ETag` and safe headers
+
+`yawl.cookie(name, value)` starts with `Path=/`, `HttpOnly` and `SameSite=Lax`; `.secure()`, `.max_age(s)`,
+`.domain(d)`, `.same_site(m)` and `.script_readable()` change that. `set_cookie` returns false, and adds nothing, for a
+name, value or attribute that could not be sent safely (a `;` or a line break), for `SameSite=None` or a `__Secure-`
+name without `secure`, and for a `__Host-` name that is not secure, rooted and host-only. The test client
+remembers cookies when you ask (`keep_cookies`), so a test can follow a whole sign-in.
+
+```yerux
+import yawl
+import yawl.testing
+
+struct Site {}
+
+fn sign_in(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var answer = yawl.no_content()
+  if !yawl.set_cookie(answer, yawl.cookie("sid", "7f3a").max_age(3600)) { return Err(yawl.reject(500, "cookie")) }
+  return Ok(move answer)
+}
+
+fn sign_out(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var answer = yawl.no_content()
+  let _ = yawl.clear_cookie(answer, yawl.cookie("sid", ""))
+  return Ok(move answer)
+}
+
+fn me(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  match req.cookie("sid") {
+    Some(id) => { return Ok(yawl.text("session {id}")) }
+    None => { return Err(yawl.reject(401, "not signed in")) }
+  }
+}
+
+fn page(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.html("<h1>Home</h1>"))
+}
+
+fn application() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.post("/session", sign_in)
+  routes.delete("/session", sign_out)
+  routes.get("/me", me)
+  routes.get("/", page)
+  // `ETag` hashes the body and answers 304 when the browser already has it; it sits inside `Gzip`
+  routes.wrap(yawl.secure_headers<Site>().with(yawl.Layer<Site>.Gzip).with(yawl.Layer<Site>.ETag))
+  return yawl.app(Site {}, move routes)
+}
+
+test "a session in the jar, a 304 for an unchanged page" {
+  let client = testing.client(application()).keep_cookies()
+  assert(client.get("/me").status == 401)
+  let none = List<String>.new()
+  assert(client.send("POST", "/session", none, "").status == 204)
+  assert(client.get("/me").body.eq("session 7f3a"))
+  assert(client.delete("/session").status == 204)
+  assert(client.get("/me").status == 401)
+
+  let first = client.get("/")
+  assert(testing.header(first, "X-Frame-Options").eq("DENY"))
+  var again = List<String>.new()
+  again.push("If-None-Match: {testing.header(first, "ETag")}")
+  assert(client.send("GET", "/", again, "").status == 304)
+}
+
+fn main() { let _ = yawl.serve(application(), 3000) }
+```
+
+`Layer.Timeout` also gives the request a deadline: a slow handler calls `req.check_deadline()?` between its steps and
+ends with 408 once the time is up. `req.basic_auth()?` reads `Authorization: Basic` (401 with a challenge);
+`Layer.ClientRate(Shared.new(yawl.rate_limit_per_client(60, 60000)))` gives each client address its own quota.
 
 ## Server-side sessions and CSRF
 
