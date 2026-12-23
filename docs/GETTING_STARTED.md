@@ -121,6 +121,6 @@ fn main() {
 
 - Yawl listens on 127.0.0.1 and has no TLS: put a reverse proxy in front.
 - The notes above live in memory; see [examples/notes](../examples/notes/) for a file store and metrics.
-- `Timeout`, `BodyLimit` and `Rate` layers bound what one client can ask for.
+- `Timeout`, `BodyLimit`, `Decompress`, `Concurrency` and `Rate` layers bound what one client can ask for.
 
 Next: the [cookbook](COOKBOOK.md).

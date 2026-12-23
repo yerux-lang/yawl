@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `Layer.Decompress(max)`: gzip request bodies are inflated for the handler (415 for other encodings, 400 for
+  a broken stream, 413 past `max` plain bytes).
+- `Layer.Concurrency` with `yawl.concurrency_limit(n)`: 503 with `Retry-After` when `n` requests are running.
+- `Router.redirect_trailing_slash()`: routed paths written with a trailing slash or empty segments are redirected (308) to the canonical form, never to another site.
+- `Router.auto_options()`: `OPTIONS` on a known path answers 204 with `Allow`.
+- `Request.remote_addr()`: the address of the client end of the connection.
+
 ## 1.0.0
 
 - Check the exact media type for JSON, URL-encoded forms and multipart extractors.

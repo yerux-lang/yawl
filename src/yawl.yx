@@ -11,6 +11,7 @@
 //   }
 //
 // The router is built once and shared by the workers: handlers and middleware are `shared fn` values.
+import std.compress
 import std.crypto
 import std.http.server
 import std.websocket
@@ -208,6 +209,15 @@ impl Request {
         }
       }
       None => {}
+    }
+    return None
+  }
+
+  /// The IP address of the client end of the connection ("203.0.113.7", "::1"); None in the test client. Behind a
+  /// reverse proxy it is the proxy's address: do not trust `X-Forwarded-For` unless your proxy sets it.
+  fn remote_addr(view self) -> Option<String> {
+    for i in 0..self.headers.len() {
+      if self.headers.at(i).0.eq(":remote-addr") { return Some(self.headers.at(i).1.clone()) }
     }
     return None
   }
@@ -514,6 +524,28 @@ test "fixed rate window permits requests again after the deadline" {
   assert(longer.retry_after_at(2001) == 2)
 }
 
+/// How many requests may run at once: one more is answered 503 at once (load shedding). Share it to count across
+/// routes.
+pub struct Gate { active: Atomic<Int>, maximum: Int }
+
+pub fn concurrency_limit(maximum: Int) -> Gate {
+  assert(maximum > 0)
+  return Gate { active: Atomic<Int>.new(0), maximum: maximum }
+}
+
+impl Gate {
+  /// Take a place; false when all are taken. Give it back with `leave` after a true.
+  fn enter(view self) -> Bool {
+    if self.active.add(1) >= self.maximum {
+      let before = self.active.add(-1)
+      return false
+    }
+    return true
+  }
+
+  fn leave(view self) { let before = self.active.add(-1) }
+}
+
 /// Request counts and times, by method, route pattern and status. Share one between the layer that counts and the
 /// route that shows them.
 pub struct Metrics { series: Locked<Map<String, Sample>> }
@@ -612,6 +644,12 @@ pub enum Layer<S> {
   Cors(CorsRules),
   Rate(Shared<RateLimit>),
   Gzip,
+  /// Reads a request body sent with `Content-Encoding: gzip` (415 for another encoding, 400 for a broken stream) and
+  /// gives the handler the plain bytes. The number is the most plain bytes accepted (413 beyond it): the size of the
+  /// compressed body is limited by the server, so give this the same limit as the body.
+  Decompress(Int),
+  /// 503 with `Retry-After` while the gate has no place left (see `concurrency_limit`)
+  Concurrency(Shared<Gate>),
   /// 403 for a request that changes something (not GET, HEAD or OPTIONS) and that a browser sends from a page of
   /// another origin: what protects routes that trust a cookie against cross-site request forgery. The list names
   /// other origins to accept (`https://app.example`). Clients that are not browsers send neither `Origin` nor
@@ -656,11 +694,17 @@ pub struct Router<S> {
   refusals: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
   /// extra origins for the WebSocket routes
   origins: List<String>,
+  /// a routed path that is not written in its canonical form is redirected (308)
+  slash: Bool,
+  /// `OPTIONS` on a known path is answered 204 with `Allow`
+  options: Bool,
 }
 
 pub fn router<S>() -> Router<S> {
   return Router<S> {
     origins: List<String>.new(),
+    slash: false,
+    options: false,
     entries: List<Entry<S>>.new(),
     layers: List<Layer<S>>.new(),
     outer: List<Int>.new(),
@@ -735,6 +779,15 @@ impl < S > Router<S> {
   fn method_not_allowed_fallback(mut self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
     self.refusals.push(move handler)
   }
+
+  /// The router ignores a trailing slash and empty segments (`/a/`, `//a` and `/a` reach the same route). With this,
+  /// a request for a routed path written another way is answered 308 to the canonical form (`/a`, query kept), which
+  /// keeps the method and the body, so caches and links see one address per page. The layers of the router apply to
+  /// the redirect, and the target is always a path of this site.
+  fn redirect_trailing_slash(mut self) { self.slash = true }
+
+  /// `OPTIONS` on a path that has routes is answered 204 with `Allow` (and `Cors` answers its preflights first).
+  fn auto_options(mut self) { self.options = true }
 
   /// Describes the route added last, for the OpenAPI document.
   fn doc(mut self, about: Operation) {
@@ -841,6 +894,8 @@ impl < S > Router<S> {
       self.fallbacks.push(move handler)
     }
     for i in 0..other.origins.len() { self.origins.push(other.origins.at(i).clone()) }
+    if other.slash { self.slash = true }
+    if other.options { self.options = true }
     while other.refusals.len() > 0 {
       let handler = other.refusals.remove(0)
       self.refusals.push(move handler)
@@ -906,10 +961,16 @@ fn copy_headers(headers: view List < (String, String) >) -> List < (String, Stri
 // the end of the chain: the handler of the route, or the fallback
 fn arrive<S>(table: view Router<S>, state: view S, req: mut Request, entry: Int) -> Response {
   if entry == -2 {
+    if table.options && req.method.eq("OPTIONS") { return server.empty(204) }
     if table.refusals.len() == 0 { return server.empty(405) }
     return answered(table.refusals.at(0)(state, req))
   }
   if entry < 0 {
+    if req.extensions.contains("redirect_to") {
+      var answer = server.empty(308)
+      server.add_header(answer, "Location", req.extensions.vals.at(req.extensions.find("redirect_to")).clone())
+      return move answer
+    }
     if table.fallbacks.len() == 0 { return server.empty(404) }
     return answered(table.fallbacks.at(0)(state, req))
   }
@@ -984,6 +1045,44 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
         return move answer
       }
       return step(table, state, req, rest)
+    }
+    Decompress(limit) => {
+      var coding = String.new()
+      var count = 0
+      for i in 0..req.headers.len() {
+        if req.headers.at(i).0.to_lower().eq("content-encoding") {
+          coding = req.headers.at(i).1.trim().to_lower()
+          count = count + 1
+        }
+      }
+      if count == 0 || (count == 1 && coding.eq("identity")) { return step(table, state, req, rest) }
+      if count > 1 || !(coding.eq("gzip") || coding.eq("x-gzip")) {
+        return server.text(415, "unsupported Content-Encoding")
+      }
+      if req.body.is_empty() { return server.text(400, "empty gzip body") }
+      match compress.gunzip(req.body) {
+        Ok(plain) => {
+          if plain.len() > limit { return server.text(413, "length limit exceeded") }
+          req.body = move plain
+        }
+        Err(_) => { return server.text(400, "invalid gzip body") }
+      }
+      var kept = List < (String, String) >.new()
+      for i in 0..req.headers.len() {
+        if !req.headers.at(i).0.to_lower().eq("content-encoding") { kept.push((req.headers.at(i).0.clone(), req.headers.at(i).1.clone())) }
+      }
+      req.headers = move kept
+      return step(table, state, req, rest)
+    }
+    Concurrency(gate) => {
+      if !gate.get().enter() {
+        var answer = server.text(503, "too many requests in progress")
+        server.add_header(answer, "Retry-After", "1")
+        return move answer
+      }
+      let answer = step(table, state, req, rest)
+      gate.get().leave()
+      return move answer
     }
     SameOrigin(trusted) => {
       if cross_site(req, trusted) { return server.text(403, "cross-site request refused") }
@@ -1406,6 +1505,25 @@ impl < S > App<S> {
     return true
   }
 
+  // The one spelling of a path that is not already it: no trailing slash, no empty segment (the router ignores
+  // both). None when the path is canonical or could be read as another site (`/\evil.example`).
+  fn canonical_path(view self, raw: view server.Request) -> Option<String> {
+    let path = raw.raw_path.clone()
+    if path.contains("\\") || !path.starts_with("/") { return None }
+    var canonical = String.new()
+    let parts = path.split("/")
+    for i in 0..parts.len() {
+      if !parts.at(i).is_empty() {
+        canonical.push_str("/")
+        canonical.push_str(parts.at(i))
+      }
+    }
+    if canonical.is_empty() { canonical = String.from("/") }
+    if canonical.eq(path) { return None }
+    if raw.query.is_empty() { return Some(move canonical) }
+    return Some("{canonical}?{raw.query}")
+  }
+
   fn run(view self, req: mut Request, entry: Int) -> Response {
     let next = Next<S> { table: self.table.clone(), chain: chain_of(self.table.get(), entry), entry: entry, at: 0 }
     return step(self.table.get(), self.state, req, next)
@@ -1521,6 +1639,15 @@ impl < S > server.Handler for App<S> {
     }
     match self.paths.route(raw) {
       Found(found) => {
+        if self.table.get().slash {
+          match self.canonical_path(raw) {
+            Some(location) => {
+              req.extensions.insert(String.from("redirect_to"), move location)
+              return self.run(req, -1)
+            }
+            None => {}
+          }
+        }
         set_match(req, found, self.table.get().entries.at(found.id).pattern)
         return self.run(req, found.id)
       }

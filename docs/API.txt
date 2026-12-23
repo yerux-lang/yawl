@@ -20,12 +20,17 @@ typed: fn nested_list<T: FromJson + Clone>(fields: mut Fields, name: view String
 typed: fn value<T: FromJson>(source: json.Value, into: mut T) -> Result<Bool, yawl.Rejection>
 typed: struct Fields
 typed: trait FromJson
+yawl: App.fn canonical_path(view self, raw: view server.Request) -> Option<String>
 yawl: App.fn limit_open(mut self, count: Int)
+yawl: Gate.fn enter(view self) -> Bool
+yawl: Gate.fn leave(view self)
 yawl: IntoResponse.fn into_response(self) -> Response
 yawl: Layer.Bearer(shared fn(view S, view String) -> Option<String>)
 yawl: Layer.BodyLimit(Int)
+yawl: Layer.Concurrency(Shared<Gate>)
 yawl: Layer.Cors(CorsRules)
 yawl: Layer.Count(Shared<Metrics>)
+yawl: Layer.Decompress(Int)
 yawl: Layer.FromFn(shared fn(view S, mut Request, view Next<S>) -> Response)
 yawl: Layer.Gzip
 yawl: Layer.MapResponse(shared fn(view S, view Request, Response) -> Response)
@@ -60,11 +65,13 @@ yawl: Request.fn query_all(view self, name: view String) -> List<String>
 yawl: Request.fn query_int(view self, name: view String) -> Result<Option<Int>, Rejection>
 yawl: Request.fn query_param(view self, name: view String) -> Option<String>
 yawl: Request.fn raw(view self) -> server.Request
+yawl: Request.fn remote_addr(view self) -> Option<String>
 yawl: Request.fn request_id(view self) -> String
 yawl: Request.fn signed_cookie(view self, name: view String, key: view String) -> Option<String>
 yawl: Request.fn subject(view self) -> Result<String, Rejection>
 yawl: Router.fn allow_socket_origin(mut self, origin: view String)
 yawl: Router.fn any(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
+yawl: Router.fn auto_options(mut self)
 yawl: Router.fn delete(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn doc(mut self, about: Operation)
 yawl: Router.fn fallback(mut self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
@@ -77,6 +84,7 @@ yawl: Router.fn nest(mut self, prefix: view String, other: Router<S>)
 yawl: Router.fn patch(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn post(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn put(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
+yawl: Router.fn redirect_trailing_slash(mut self)
 yawl: Router.fn route(mut self, method: view String, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn route_layer(mut self, layer: Layer<S>)
 yawl: Router.fn route_wrap(mut self, layers: Stack<S>)
@@ -90,6 +98,7 @@ yawl: Stack.fn with(self, layer: Layer<S>) -> Stack<S>
 yawl: enum Layer
 yawl: fn app<S>(state: S, routes: Router<S>) -> App<S>
 yawl: fn attachment(filename: view String, content_type: view String, body: view String) -> Response
+yawl: fn concurrency_limit(maximum: Int) -> Gate
 yawl: fn config() -> server.Config
 yawl: fn cors(origin: view String) -> CorsRules
 yawl: fn created(location: view String, value: view json.Value) -> Response
@@ -122,6 +131,7 @@ yawl: fn temporary_redirect(location: view String) -> Response
 yawl: fn text(body: view String) -> Response
 yawl: struct App
 yawl: struct CorsRules
+yawl: struct Gate
 yawl: struct Metrics
 yawl: struct Next
 yawl: struct Operation

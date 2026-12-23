@@ -1,0 +1,107 @@
+import yawl
+import testing
+import std.compress
+
+struct Site {}
+
+fn echo(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("{req.body.len()}:{req.header("content-encoding").is_some()}"))
+}
+
+fn page(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("page {req.query_param("n").unwrap_or("-")}"))
+}
+
+fn peer(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text(req.remote_addr().unwrap_or("none")))
+}
+
+fn site(gate: Shared<yawl.Gate>) -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.post("/echo", echo)
+  routes.get("/docs", page)
+  routes.get("/dir/", page)
+  routes.get("/peer", peer)
+  routes.redirect_trailing_slash()
+  routes.auto_options()
+  routes.wrap(yawl.stack<Site>().with(yawl.Layer<Site>.Concurrency(move gate)).with(yawl.Layer<Site>.Decompress(1000)))
+  return yawl.app(Site {}, move routes)
+}
+
+fn open() -> Shared<yawl.Gate> { return Shared.new(yawl.concurrency_limit(1)) }
+
+fn encoded(coding: view String) -> List<String> {
+  var headers = List<String>.new()
+  headers.push("Content-Encoding: {coding}")
+  return move headers
+}
+
+test "a gzip body is read, and anything else is refused" {
+  let client = testing.client(site(open()))
+  let plain = "hello hello hello hello"
+  let sent = client.send("POST", "/echo", encoded("gzip"), compress.gzip(plain))
+  assert(sent.status == 200)
+  assert(sent.body.eq("23:false"))
+  assert(client.send("POST", "/echo", encoded("br"), "x").status == 415)
+  assert(client.send("POST", "/echo", encoded("gzip"), "not gzip").status == 400)
+  assert(client.send("POST", "/echo", encoded("identity"), "abc").body.eq("3:true"))
+  var twice = encoded("gzip")
+  twice.push("Content-Encoding: gzip")
+  assert(client.send("POST", "/echo", twice, compress.gzip(plain)).status == 415)
+}
+
+test "a small gzip body cannot grow past the limit" {
+  let client = testing.client(site(open()))
+  var big = String.new()
+  for i in 0..5000 { big.push_str("a") }
+  let bomb = compress.gzip(big)
+  assert(bomb.len() < 200)
+  assert(client.send("POST", "/echo", encoded("gzip"), bomb).status == 413)
+}
+
+test "the concurrency gate sheds the request that finds no place" {
+  let gate = open()
+  let client = testing.client(site(gate.clone()))
+  assert(client.get("/docs").status == 200)
+  assert(gate.get().enter())
+  let shed = client.get("/docs")
+  assert(shed.status == 503)
+  assert(testing.header(shed, "Retry-After").eq("1"))
+  gate.get().leave()
+  assert(client.get("/docs").status == 200)
+}
+
+test "a routed path written with extra slashes is redirected to its canonical form" {
+  let client = testing.client(site(open()))
+  let more = client.get("/docs/?n=2")
+  assert(more.status == 308)
+  assert(testing.header(more, "Location").eq("/docs?n=2"))
+  let dir = client.get("/dir/")
+  assert(dir.status == 308)
+  assert(testing.header(dir, "Location").eq("/dir"))
+  assert(testing.header(client.get("//docs"), "Location").eq("/docs"))
+  assert(client.post_form("/echo/", "a=1").status == 308)
+  assert(client.get("/nothing/").status == 404)
+  assert(client.get("/docs").status == 200)
+  assert(client.get("/").status == 404)
+}
+
+test "a redirect never leaves the site" {
+  let client = testing.client(site(open()))
+  assert(testing.header(client.get("//docs//"), "Location").eq("/docs"))
+  assert(client.get("//evil.example/docs/").status == 404)
+  assert(client.get("/\\docs/").status == 404)
+}
+
+test "OPTIONS on a known path lists the methods" {
+  let client = testing.client(site(open()))
+  let answer = client.send("OPTIONS", "/echo", List<String>.new(), "")
+  assert(answer.status == 204)
+  assert(testing.header(answer, "Allow").len() > 0)
+  assert(client.send("OPTIONS", "/missing", List<String>.new(), "").status == 404)
+}
+
+test "the test client has no peer address" {
+  let client = testing.client(site(open()))
+  assert(client.get("/peer").body.eq("none"))
+}

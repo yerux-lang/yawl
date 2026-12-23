@@ -306,6 +306,47 @@ test "the third request waits" {
 fn main() { let _ = yawl.serve(application(), 3000) }
 ```
 
+## Limits for a public service
+
+```yerux
+import yawl
+import yawl.testing
+import std.compress
+
+struct Site {}
+
+fn upload(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("{req.body.len()} bytes from {req.remote_addr().unwrap_or("a test")}"))
+}
+
+fn application() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.post("/upload", upload)
+  routes.redirect_trailing_slash()  // `/upload/` and `//upload` are sent to `/upload` with a 308
+  routes.auto_options()              // OPTIONS answers 204 with Allow
+  let busy = Shared.new(yawl.concurrency_limit(32))   // the 33rd request in progress gets 503
+  routes.wrap(yawl.stack<Site>()
+    .with(yawl.Layer<Site>.Concurrency(move busy))
+    .with(yawl.Layer<Site>.BodyLimit(65536))
+    .with(yawl.Layer<Site>.Decompress(65536)))        // a gzip body is read, up to 64 KiB once inflated
+  return yawl.app(Site {}, move routes)
+}
+
+test "gzip bodies are read and the slash is redirected" {
+  let client = testing.client(application())
+  var headers = List<String>.new()
+  headers.push("Content-Encoding: gzip")
+  let sent = client.send("POST", "/upload", headers, compress.gzip("hello hello hello"))
+  assert(sent.body.eq("17 bytes from a test"))
+  assert(client.send("POST", "/upload/", List<String>.new(), "x").status == 308)
+}
+
+fn main() { let _ = yawl.serve(application(), 3000) }
+```
+
+`BodyLimit` sees the body as it arrives, `Decompress` bounds what it becomes. Give both the same number, and set the
+server's own limit (`yawl.config().max_body`) as the first defence.
+
 ## Metrics for Prometheus
 
 Counts and a latency histogram by method, route pattern and status. In Prometheus,
