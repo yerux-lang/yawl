@@ -50,3 +50,21 @@ test "a token and the origin are checked before the upgrade" {
   good.push(String.from("Origin: https://app.example"))
   assert(client.send("GET", "/private", good, "").status == 403)
 }
+
+fn closed(site: view Site, req: view yawl.Request) -> Result<Bool, yawl.Rejection> {
+  if req.header("x-fail").is_some() {
+    let empty = List<Int>.new()
+    return Ok(empty.at(1) == 0)
+  }
+  return Err(yawl.reject(403, "closed"))
+}
+
+test "Validate guards the handshake, and a panic there answers 500" {
+  var routes = yawl.router<Site>()
+  routes.ws("/room", who)
+  routes.route_layer(yawl.Layer<Site>.Validate(closed))
+  routes.route_layer(yawl.Layer<Site>.CatchPanic)
+  let client = testing.client(yawl.app(Site {}, move routes))
+  assert(client.send("GET", "/room", handshake(""), "").status == 403)
+  assert(client.send("GET", "/room", handshake("X-Fail: 1"), "").status == 500)
+}

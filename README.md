@@ -245,7 +245,7 @@ routes.ws("/echo", echo)                                  // import std.websocke
 ```
 
 The handler gets the request that opened the socket (parameters, query, headers, `subject()`). The `Bearer` and
-`Rate` layers of the route guard the handshake; the others apply to answers only. A page of another site is
+`Rate`, `Validate` and `CatchPanic` layers of the route guard the handshake; the others apply to answers only. A page of another site is
 refused with 403 (a browser sends your cookies with its WebSocket); `allow_socket_origin` names the others you
 accept. Browsers cannot set `Authorization` on a WebSocket: for them, check a signed cookie in the handler or a
 token in the first message. A request that is not a handshake gets 426.

@@ -1009,8 +1009,8 @@ impl < S > Router<S> {
   }
 
   /// A WebSocket route (GET `pattern`): `handler` runs while the connection is open, with the request that opened
-  /// it (parameters, query, headers, `subject()`). The `Bearer` and `Rate` layers of the route guard the
-  /// handshake; the other layers apply to answers only. Another site's page is refused with 403 unless
+  /// it (parameters, query, headers, `subject()`). The `Bearer`, `Rate`, `Validate` and `CatchPanic` layers of the
+  /// route guard the handshake; the other layers apply to answers only. Another site's page is refused with 403 unless
   /// `allow_socket_origin` names it.
   fn ws(mut self, pattern: view String, handler: shared fn(view S, view Request, mut websocket.Socket)) {
     self.add("GET", pattern, Target<S>.Socket(move handler))
@@ -1128,6 +1128,9 @@ impl < S > Router<S> {
       Bearer(_) => { guards = true }
       Rate(_) => { guards = true }
       ClientRate(_) => { guards = true }
+      Validate(_) => { guards = true }
+      CatchPanic => { guards = true }
+      CatchPanicWith(_) => { guards = true }
       _ => {}
     }
     for i in 0..self.entries.len() {
