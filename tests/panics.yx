@@ -1,0 +1,115 @@
+// The panic boundary (`Layer.CatchPanic`) and the request checks that go with it.
+import yawl
+import testing
+import std.recover
+import std.sync
+import std.text
+
+struct Site { count: Locked<Int>, logged: Atomic<Int> }
+
+struct Noisy {}
+
+fn hello(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let name = match req.param("name") { Ok(value) => { move value } Err(_) => { String.from("you") } }
+  return Ok(yawl.text("hello {name}"))
+}
+
+fn boom(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let zero = req.body.len()
+  return Ok(yawl.text("{1 / zero}"))
+}
+
+fn locked(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  site.count.with(|n| {
+    n = n + 1
+    if req.method.eq("POST") { panic("while holding the lock") }
+  })
+  return Ok(yawl.text("counted"))
+}
+
+fn answering(site: view Site, req: view yawl.Request, info: view recover.PanicInfo) -> yawl.Response {
+  let before = site.logged.add(1)
+  return yawl.status(503, yawl.text("{req.path}: {info.message}"))
+}
+
+fn tag(site: view Site, req: view yawl.Request, answer: yawl.Response) -> yawl.Response {
+  var out = move answer
+  yawl.header(out, "X-Matched", req.matched)
+  return move out
+}
+
+fn built(custom: Bool) -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get("/", hello)
+  routes.get("/hello/:name", hello)
+  routes.get("/boom", boom)
+  routes.get("/locked", locked)
+  routes.post("/locked", locked)
+  routes.layer(yawl.Layer<Site>.Concurrency(Shared.new(yawl.concurrency_limit(1))))
+  if custom {
+    routes.layer(yawl.Layer<Site>.CatchPanicWith(answering))
+  } else {
+    routes.layer(yawl.Layer<Site>.CatchPanic)
+  }
+  routes.layer(yawl.Layer<Site>.MapResponse(tag))
+  return yawl.app(Site { count: Locked.new(0), logged: Atomic<Int>.new(0) }, move routes)
+}
+
+test "a panic answers 500 and the next requests are served" {
+  let client = testing.client(built(false))
+  for i in 0..3 {
+    let failed = client.get("/boom")
+    assert(failed.status == 500)
+    assert(failed.body.eq("internal server error"))
+  }
+  // the gate of one place was given back each time
+  let after = client.get("/hello/ada")
+  assert(after.status == 200)
+  assert(after.body.eq("hello ada"))
+  // what the inner layers learned about the request comes back to the outer ones
+  assert(testing.header(after, "X-Matched").eq("/hello/:name"))
+}
+
+test "the answer of a panic can be chosen" {
+  let client = testing.client(built(true))
+  let failed = client.get("/boom")
+  assert(failed.status == 503)
+  assert(text.contains(failed.body, "/boom: "))
+  assert(text.contains(failed.body, "zero"))
+}
+
+test "a lock held by the panicking code stays poisoned, and the server goes on" {
+  let client = testing.client(built(false))
+  assert(client.get("/locked").status == 200)
+  assert(client.send("POST", "/locked", List<String>.new(), "").status == 500)
+  // later users of the lock panic too, and each is caught
+  assert(client.get("/locked").status == 500)
+  assert(client.get("/").status == 200)
+}
+
+fn only_json(site: view Site, req: view yawl.Request) -> Result<Bool, yawl.Rejection> {
+  if req.header("accept").unwrap_or(String.new()).eq("application/json") { return Ok(true) }
+  return Err(yawl.reject(406, "only JSON"))
+}
+
+fn echo(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text(req.header("x-tenant").unwrap_or(String.from("none"))))
+}
+
+test "requests are validated, their headers set and carried into the answer" {
+  var routes = yawl.router<Site>()
+  routes.get("/", echo)
+  routes.layer(yawl.Layer<Site>.PropagateHeader(String.from("X-Trace")))
+  routes.layer(yawl.Layer<Site>.SetRequestHeader(String.from("X-Tenant"), String.from("blue")))
+  routes.layer(yawl.Layer<Site>.Validate(only_json))
+  let client = testing.client(yawl.app(Site { count: Locked.new(0), logged: Atomic<Int>.new(0) }, move routes))
+  assert(client.get("/").status == 406)
+  var headers = List<String>.new()
+  headers.push(String.from("Accept: application/json"))
+  headers.push(String.from("X-Tenant: red"))
+  headers.push(String.from("X-Trace: abc"))
+  let answer = client.send("GET", "/", headers, "")
+  assert(answer.status == 200)
+  assert(answer.body.eq("blue"))
+  assert(testing.header(answer, "X-Trace").eq("abc"))
+}

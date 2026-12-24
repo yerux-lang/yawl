@@ -19,6 +19,7 @@ import std.http.server
 import std.websocket
 import std.json
 import std.net
+import std.recover
 import std.time
 import std.validation
 
@@ -291,8 +292,7 @@ pub struct Request {
   /// the pattern of the route that matched, "" in the fallback
   matched: String,
   /// what a middleware leaves for the handler
-  extensions: Map<String,
-  String>,
+  extensions: Map<String, String>,
 }
 
 fn lookup(pairs: view List < (String, String) >, name: view String) -> Option<String> {
@@ -916,6 +916,18 @@ pub enum Layer<S> {
   MapResponse(shared fn(view S, view Request, Response) -> Response),
   /// runs around the handler: `next.run(state, req)` goes on
   FromFn(shared fn(view S, mut Request, view Next<S>) -> Response),
+  /// A panic in the layers inside this one or in the handler is logged and answered 500; the worker and the
+  /// connection go on. Add it last with `layer`, so that it is the outermost. See the cookbook for what it cannot
+  /// undo: a `Locked` held by the code that panicked stays poisoned.
+  CatchPanic,
+  /// As `CatchPanic`, with the answer made by the function; it gets the request as it arrived at this layer.
+  CatchPanicWith(shared fn(view S, view Request, view recover.PanicInfo) -> Response),
+  /// The handler runs only when the function answers `Ok`: a check of the request, like tower's `ValidateRequest`
+  Validate(shared fn(view S, view Request) -> Result<Bool, Rejection>),
+  /// sets a header of the request, replacing what the client sent
+  SetRequestHeader(String, String),
+  /// copies this header of the request into the answer when the answer has none
+  PropagateHeader(String),
 }
 
 /// Layers to apply together, built once and read from the outside in, like a tower `ServiceBuilder`:
@@ -1165,7 +1177,7 @@ impl < S > Router<S> {
 }
 
 /// The rest of the chain, for a `FromFn` layer.
-pub struct Next<S> { table: Shared<Router<S>>, chain: List<Int>, entry: Int, at: Int }
+pub struct Next<S> { table: Shared<Router<S>>, state: Shared<S>, chain: List<Int>, entry: Int, at: Int }
 
 impl < S > Next<S> {
   /// The layers left, then the handler.
@@ -1177,7 +1189,7 @@ impl < S > Next<S> {
 fn following<S>(next: view Next<S>) -> Next<S> {
   var chain = List<Int>.new()
   for i in 0..next.chain.len() { chain.push(next.chain.at(i)) }
-  return Next<S> { table: next.table.clone(), chain: move chain, entry: next.entry, at: next.at + 1 }
+  return Next<S> { table: next.table.clone(), state: next.state.clone(), chain: move chain, entry: next.entry, at: next.at + 1 }
 }
 
 fn count_header(req: view Request, name: view String) -> Int {
@@ -1383,9 +1395,9 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
         server.add_header(answer, "Retry-After", "1")
         return move answer
       }
-      let answer = step(table, state, req, rest)
-      gate.get().leave()
-      return move answer
+      // given back when this frame ends, also when a panic unwinds it
+      let place = Place { gate: gate.clone() }
+      return step(table, state, req, rest)
     }
     SameOrigin(trusted) => {
       if cross_site(req, trusted) { return server.text(403, "cross-site request refused") }
@@ -1437,7 +1449,104 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
       return change(state, req, move answer)
     }
     FromFn(around) => { return around(state, req, rest) }
+    CatchPanic => {
+      match contain(req, rest) {
+        Ok(answer) => { return move answer }
+        Err(info) => {
+          report(req, info)
+          return server.text(500, "internal server error")
+        }
+      }
+    }
+    CatchPanicWith(answering) => {
+      match contain(req, rest) {
+        Ok(answer) => { return move answer }
+        Err(info) => {
+          report(req, info)
+          return answering(state, req, info)
+        }
+      }
+    }
+    Validate(check) => {
+      match check(state, req) {
+        Ok(_) => { return step(table, state, req, rest) }
+        Err(rejection) => { return answered(Err(move rejection)) }
+      }
+    }
+    SetRequestHeader(name, value) => {
+      let wanted = name.to_lower()
+      var kept = List < (String, String) >.new()
+      for i in 0..req.headers.len() {
+        if !req.headers.at(i).0.to_lower().eq(wanted) { kept.push((req.headers.at(i).0.clone(), req.headers.at(i).1.clone())) }
+      }
+      kept.push((name.clone(), value.clone()))
+      req.headers = move kept
+      return step(table, state, req, rest)
+    }
+    PropagateHeader(name) => {
+      let value = req.header(name)
+      var answer = step(table, state, req, rest)
+      match move value {
+        Some(found) => {
+          if answer_header(answer, name.to_lower()).is_none() { server.add_header(answer, name, found) }
+        }
+        None => {}
+      }
+      return move answer
+    }
   }
+}
+
+// a place of a gate, given back by the destructor
+struct Place { gate: Shared<Gate> }
+
+impl Drop for Place {
+  fn drop(mut self) { self.gate.get().leave() }
+}
+
+fn report(req: view Request, info: view recover.PanicInfo) {
+  var id = req.request_id()
+  if !id.is_empty() { id = " [{id}]" }
+  print("panic in {req.method} {req.path}{id}: {info.message} at {info.location}")
+}
+
+fn request_copy(req: view Request) -> Request {
+  var extensions = Map<String, String>.new()
+  for i in 0..req.extensions.keys.len() { extensions.insert(req.extensions.keys.at(i).clone(), req.extensions.vals.at(i).clone()) }
+  return Request {
+    method: req.method.clone(),
+    path: req.path.clone(),
+    headers: copy_headers(req.headers),
+    body: req.body.clone(),
+    params: copy_headers(req.params),
+    query: copy_headers(req.query),
+    matched: req.matched.clone(),
+    extensions: move extensions,
+  }
+}
+
+// the rest of the chain on a copy of the request, behind a panic boundary; the request comes back with what the
+// inner layers changed
+fn contain<S>(req: mut Request, rest: view Next<S>) -> Result<Response, recover.PanicInfo> {
+  var chain = List<Int>.new()
+  for i in 0..rest.chain.len() { chain.push(rest.chain.at(i)) }
+  let inner = Next<S> { table: rest.table.clone(), state: rest.state.clone(), chain: move chain, entry: rest.entry, at: rest.at }
+  let given = request_copy(req)
+  match recover.catch(move || contained(inner, given)) {
+    Ok(done) => {
+      let (answer, changed) = move done
+      req = move changed
+      return Ok(move answer)
+    }
+    Err(info) => { return Err(move info) }
+  }
+}
+
+// a closure lends what it captured, so the boundary's thread works on its own copy
+fn contained<S>(next: view Next<S>, req: view Request) -> (Response, Request) {
+  var owned = request_copy(req)
+  let answer = step(next.table.get(), next.state.get(), owned, next)
+  return (move answer, move owned)
 }
 
 fn answer_header(answer: view Response, name: view String) -> Option<String> {
@@ -1699,7 +1808,7 @@ pub fn openapi<S>(table: view Router<S>, title: view String, version: view Strin
 
 /// A router with its state: a `server.Handler`. State that changes lives in `Locked` or `Atomic` fields.
 pub struct App<S> {
-  state: S,
+  state: Shared<S>,
   table: Shared<Router<S>>,
   paths: server.Router,
   /// open streams and WebSockets, each of which holds a worker
@@ -1710,7 +1819,7 @@ pub struct App<S> {
 pub fn app<S>(state: S, routes: Router<S>) -> App<S> {
   var paths = server.router()
   for i in 0..routes.entries.len() { paths.add_owned(routes.entries.at(i).method, routes.entries.at(i).pattern, i) }
-  return App<S> { state: move state, table: Shared.new(move routes), paths: move paths, held: Atomic<Int>.new(0), max_held: 48 }
+  return App<S> { state: Shared.new(move state), table: Shared.new(move routes), paths: move paths, held: Atomic<Int>.new(0), max_held: 48 }
 }
 
 fn request_of(raw: view server.Request, query: List < (String, String) >) -> Request {
@@ -1722,8 +1831,7 @@ fn request_of(raw: view server.Request, query: List < (String, String) >) -> Req
     params: List < (String, String) >.new(),
     query: move query,
     matched: String.new(),
-    extensions: Map<String,
-    String>.new(),
+    extensions: Map<String, String>.new(),
   }
 }
 
@@ -1817,7 +1925,7 @@ impl < S > App<S> {
             Ok(value) => { move value }
             Err(_) => { return false }
           }
-          match verify(self.state, token) {
+          match verify(self.state.get(), token) {
             Some(subject) => { req.extensions.insert(String.from("subject"), move subject) }
             None => { return false }
           }
@@ -1848,8 +1956,8 @@ impl < S > App<S> {
   }
 
   fn run(view self, req: mut Request, entry: Int) -> Response {
-    let next = Next<S> { table: self.table.clone(), chain: chain_of(self.table.get(), entry), entry: entry, at: 0 }
-    return step(self.table.get(), self.state, req, next)
+    let next = Next<S> { table: self.table.clone(), state: self.state.clone(), chain: chain_of(self.table.get(), entry), entry: entry, at: 0 }
+    return step(self.table.get(), self.state.get(), req, next)
   }
 }
 
@@ -1891,7 +1999,7 @@ impl < S > server.Handler for App<S> {
             if self.held.add(1) >= self.max_held {
               socket.close(1013, "busy")
             } else {
-              handler(self.state, req, socket)
+              handler(self.state.get(), req, socket)
             }
             let before = self.held.add(-1)
           }
@@ -1934,7 +2042,7 @@ impl < S > server.Handler for App<S> {
             if self.held.add(1) >= self.max_held {
               if out.start(503, "text/plain; charset=utf-8") { let _ = out.send("busy") }
             } else {
-              handler(self.state, req, out)
+              handler(self.state.get(), req, out)
             }
             let before = self.held.add(-1)
           }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `Layer.CatchPanic` and `Layer.CatchPanicWith(function)`: a panic in a buffered request is logged and answered 500
+  and the server goes on (`std.recover`, experimental; needs Yerux 3.4.0).
+- `Layer.Validate(check)`, `Layer.SetRequestHeader(name, value)` and `Layer.PropagateHeader(name)`.
+- `Layer.Concurrency` gives its place back also when a panic unwinds the request.
 - `Layer.Timeout` now gives the request a deadline: `req.expired()`, `req.remaining_ms()` and `req.check_deadline()?` let a slow
   handler stop itself with 408.
 - `yawl.cookie(..)`, `set_cookie`, `clear_cookie`: cookies with `Path`, `Domain`, `Max-Age`, `Secure`, `HttpOnly` and
@@ -13,7 +17,7 @@
 - Testing: `Client.keep_cookies()`, `put_json`, `testing.json_of`.
 - Security: `Decompress` refuses a gzip body whose declared size is over the limit before inflating it; the
   `Bearer` scheme is matched without regard to case; `req.multipart()` answers 415 (was 400) for another content type.
-- README: what Yerux cannot offer (catch-panic, preempting a handler, TLS, HTTP/2, private cookies, substates) and why.
+- README: what Yerux cannot offer (preempting a handler, TLS, HTTP/2, private cookies, substates) and why.
 
 - `Layer.Decompress(max)`: gzip request bodies are inflated for the handler (415 for other encodings, 400 for
   a broken stream, 413 past `max` plain bytes).

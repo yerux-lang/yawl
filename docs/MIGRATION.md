@@ -5,8 +5,8 @@ had its signature changed since 0.1.0; what follows is behaviour that changed on
 
 ## Before anything
 
-Use Yerux 2.1.2 or newer. Older releases have problems a server notices: with 2.1.0 a handler that panics can end
-the process and idle connections can hold every worker; 2.1.1 gives about a third of the throughput under load.
+Use Yerux 3.4.0 or newer: `Layer.CatchPanic` is built on `std.recover`, which is experimental and older releases do not
+have.
 
 ## Changes of behaviour
 
@@ -19,11 +19,13 @@ the process and idle connections can hold every worker; 2.1.1 gives about a thir
 
 ## New enum variants
 
-`Layer` gained variants (`Bearer`, `RequestId`, `MapResponse`, `Count`, `SameOrigin`). Only code that matches on
+`Layer` gained variants (`Bearer`, `RequestId`, `MapResponse`, `Count`, `SameOrigin`, `CatchPanic`,
+`CatchPanicWith`, `Validate`, `SetRequestHeader`, `PropagateHeader`). Only code that matches on
 every variant of it notices.
 
 ## Worth adopting
 
+- `Layer.CatchPanic` as the outermost layer ([cookbook](COOKBOOK.md#surviving-a-panic)).
 - `Layer.SameOrigin` on routes that trust a cookie.
 - `Layer.Count` and `serve_metrics`: latency histograms.
 - The sessions of `std.http.server` ([cookbook](COOKBOOK.md#server-side-sessions-and-csrf)).

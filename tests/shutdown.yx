@@ -1,4 +1,4 @@
-// A real server on the loopback: it answers, then stops when asked and returns.
+// A real server on the loopback: it answers, survives panics, then stops when asked and returns.
 import yawl
 import std.http.server
 import std.io
@@ -11,16 +11,23 @@ fn hello(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.R
   return Ok(yawl.text("still here"))
 }
 
+fn boom(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let empty = List<String>.new()
+  return Ok(yawl.text(empty.at(3)))
+}
+
 fn run(port: Int, stop: server.Stop) -> Int {
   var routes = yawl.router<Site>()
   routes.get("/", hello)
+  routes.get("/boom", boom)
+  routes.layer(yawl.Layer<Site>.CatchPanic)
   return yawl.serve_until(yawl.app(Site {}, move routes), port, server.config(), stop)
 }
 
-fn ask(port: Int) -> Option<String> {
+fn ask(port: Int, path: view String) -> Option<String> {
   let address = match net.address("127.0.0.1", port) { Ok(value) => { move value } Err(_) => { return None } }
   let stream = match net.connect_timeout(address, 1000) { Ok(value) => { move value } Err(_) => { return None } }
-  let sent = net.write(stream, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+  let sent = net.write(stream, "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
   if sent.is_err() { return None }
   match net.read(stream, 4096) {
     Ok(answer) => { return Some(move answer) }
@@ -36,15 +43,23 @@ test "serve_until answers and returns after the stop is requested" {
     let running = spawn move { return run(port, move theirs) }
     var answer = String.new()
     for attempt in 0..100 {
-      match ask(port) {
+      match ask(port, "/") {
         Some(got) => { answer = move got }
         None => { io.sleep_ms(20) }
       }
       if !answer.is_empty() { break }
     }
+    var failed = 0
+    for i in 0..60 {
+      if text.contains(ask(port, "/boom").unwrap_or(String.new()), " 500 ") { failed = failed + 1 }
+    }
+    let after = ask(port, "/").unwrap_or(String.new())
     stop.request()
     assert(text.contains(answer, "still here"))
+    // more panics than workers: each one answered, and the server still serves
+    assert(failed == 60)
+    assert(text.contains(after, "still here"))
     assert(running.join().unwrap() == 0)
   }
-  assert(ask(port).is_none())
+  assert(ask(port, "/").is_none())
 }

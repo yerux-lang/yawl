@@ -420,6 +420,31 @@ fn main() { let _ = yawl.serve(application(), 3000) }
 `BodyLimit` sees the body as it arrives, `Decompress` bounds what it becomes. Give both the same number, and set the
 server's own limit (`yawl.config().max_body`) as the first defence.
 
+## Surviving a panic
+
+```
+routes.layer(yawl.Layer<Site>.CatchPanic)        // add it last: the outermost layer
+```
+
+or choose the answer (this needs `import std.recover`):
+
+```
+fn broke(site: view Site, req: view yawl.Request, info: view recover.PanicInfo) -> yawl.Response {
+  return yawl.status(500, yawl.text("something broke, id {req.request_id()}"))
+}
+
+routes.layer(yawl.Layer<Site>.CatchPanicWith(broke))
+```
+
+Do not send `info.message` to clients. A `Locked` held when the panic happened stays poisoned, so keep the code
+inside `with` short and free of anything that can fail (indexing, division, `unwrap`): compute first, then lock.
+
+## Checking and setting request headers
+
+`Validate(check)` runs the rest of the chain only when `check` returns `Ok(true)`; its `Err(yawl.reject(..))` is the
+answer. `SetRequestHeader(name, value)` replaces what the client sent, and `PropagateHeader("X-Trace-Id")` copies a
+request header into the answer.
+
 ## Metrics for Prometheus
 
 Counts and a latency histogram by method, route pattern and status. In Prometheus,

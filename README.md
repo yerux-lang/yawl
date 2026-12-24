@@ -6,7 +6,7 @@ Yawl is a typed HTTP router over `std.http.server`. It builds its route table on
 
 ## Installation
 
-Use Yerux 2.1.0 or newer: it has `std.websocket`. Add the pinned release to your manifest and run `yerux lock`.
+Use Yerux 3.4.0 or newer: the panic boundary needs `std.recover`. Add the pinned release to your manifest and run `yerux lock`.
 
 ```toml
 [dependencies]
@@ -202,10 +202,26 @@ at 1, 5, 10, 50, 100 and 500 ms, 1 and 5 s), so `histogram_quantile` gives perce
 
 ## Panics and slow handlers
 
-A handler should answer errors, not panic. When one does, the server drops that connection and replaces the worker
-that ran it (a `Locked` it held stays poisoned), so the process lives on, but the client gets no answer. Yerux has
-no way to catch a panic and turn it into a 500, so Yawl has no catch-panic layer: return `Err(yawl.reject(..))`
-instead, and put a reverse proxy that answers 502 in front.
+A handler should answer errors with `Err(yawl.reject(..))`, not panic. For the bugs that remain, add the panic
+boundary last, so that it is the outermost layer:
+
+```
+routes.layer(yawl.Layer<Site>.CatchPanic)
+```
+
+A panic inside it is logged (method, path, request id, message and position) and answered 500; the worker and the
+connection go on. `CatchPanicWith(function)` chooses the answer. It is built on `std.recover`, which is
+**experimental** and needs Yerux 3.4.0 or newer. What it cannot undo:
+
+- a `Locked` or `Mutex` held by the code that panicked stays **poisoned**: every later access panics, so those
+  requests answer 500 until the process is restarted (an `RwLock` is not released at all, and they would wait);
+- state outside the handler that was half changed stays half changed, and `defer` statements are skipped;
+- stack overflow, out of memory and a panic inside a destructor still end the process;
+- each request through the layer runs on a thread of its own (tens of microseconds, 2 MiB of stack) with a copy of
+  the request;
+- stream and WebSocket callbacks are not inside it: a panic there drops the connection and replaces the worker.
+
+Without the layer a panic drops the connection and replaces the worker.
 
 A thread cannot be stopped from outside either, so `Layer.Timeout(ms)` cannot cancel a running handler: it
 answers 408 when the handler comes back late. The handler can cancel itself, because the layer gives each request a
@@ -249,7 +265,7 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 | Routing | methods, `HEAD` for `GET` routes, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir, automatic `OPTIONS`, canonical-path redirect (trailing and doubled slashes) | mounting another service, typed paths |
 | Extractors | path, query (typed and repeated), form, multipart, JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed), bearer, basic credentials, matched path, request id, connection address, request deadline | automatic injection by handler signature (no reflection), private (encrypted) cookies, raw byte streams |
 | Responses | text, HTML, JSON, NDJSON, status, headers, cookies with attributes (`Secure`, `SameSite`, `__Host-` rules) and their removal, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
-| Middleware | metrics with latency histograms, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit (global and per client address), gzip, `ETag` with 304, secure headers preset, set header, bearer, request id, CSRF protection (`SameOrigin`), concurrency limit with load shedding, request decompression (gzip, bounded), server-side sessions (from `std.http.server`) | preempting a running handler and catch-panic (neither exists in the language: see Panics and slow handlers; a handler stops itself with `check_deadline`) |
+| Middleware | metrics with latency histograms, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit (global and per client address), gzip, `ETag` with 304, secure headers preset, set header, bearer, request id, CSRF protection (`SameOrigin`), concurrency limit with load shedding, request decompression (gzip, bounded), catch-panic (`CatchPanic`), request validation (`Validate`), request header set and propagation, server-side sessions (from `std.http.server`) | preempting a running handler (not in the language: a handler stops itself with `check_deadline`), deflate and brotli (only gzip in the library), retry and buffering (client-side tower layers) |
 | State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`): a handler is a plain function value that cannot capture a projection of the state, so a state that holds several parts hands each to its handlers by field (`site.db`); per-extractor custom rejections |
 | Serving | WebSocket routes, threads, graceful shutdown, in-process test client | TLS and HTTP/2 (use a reverse proxy, see above), Unix sockets, WebSocket subprotocols and extensions |
 | Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat, issue tracker with uploads to disk | SQL database, templates, reverse proxy, OAuth |

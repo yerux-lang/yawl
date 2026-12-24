@@ -40,6 +40,8 @@ yawl: Gate.fn leave(view self)
 yawl: IntoResponse.fn into_response(self) -> Response
 yawl: Layer.Bearer(shared fn(view S, view String) -> Option<String>)
 yawl: Layer.BodyLimit(Int)
+yawl: Layer.CatchPanic
+yawl: Layer.CatchPanicWith(shared fn(view S, view Request, view recover.PanicInfo) -> Response)
 yawl: Layer.ClientRate(Shared<ClientLimits>)
 yawl: Layer.Concurrency(Shared<Gate>)
 yawl: Layer.Cors(CorsRules)
@@ -49,12 +51,15 @@ yawl: Layer.ETag
 yawl: Layer.FromFn(shared fn(view S, mut Request, view Next<S>) -> Response)
 yawl: Layer.Gzip
 yawl: Layer.MapResponse(shared fn(view S, view Request, Response) -> Response)
+yawl: Layer.PropagateHeader(String)
 yawl: Layer.Rate(Shared<RateLimit>)
 yawl: Layer.RequestId
 yawl: Layer.SameOrigin(List<String>)
 yawl: Layer.SetHeader(String, String)
+yawl: Layer.SetRequestHeader(String, String)
 yawl: Layer.Timeout(Int)
 yawl: Layer.Trace
+yawl: Layer.Validate(shared fn(view S, view Request) -> Result<Bool, Rejection>)
 yawl: Next.fn run(view self, state: view S, req: mut Request) -> Response
 yawl: Operation.fn field(self, name: view String, kind: view String) -> Operation
 yawl: Operation.fn optional_field(self, name: view String, kind: view String) -> Operation
