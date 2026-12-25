@@ -5,7 +5,7 @@ had its signature changed since 0.1.0; what follows is behaviour that changed on
 
 ## Before anything
 
-Use Yerux 3.4.0 or newer: `Layer.CatchPanic` is built on `std.recover`, which is experimental and older releases do not
+Use Yerux 3.5.0 or newer: `Layer.CatchPanic` is built on `std.recover`, which is experimental and older releases do not
 have.
 
 ## Changes of behaviour

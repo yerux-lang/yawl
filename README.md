@@ -6,7 +6,7 @@ Yawl is a typed HTTP router over `std.http.server`. It builds its route table on
 
 ## Installation
 
-Use Yerux 3.4.0 or newer: the panic boundary needs `std.recover`. Add the pinned release to your manifest and run `yerux lock`.
+Use Yerux 3.5.0 or newer: the panic boundary needs `std.recover`. Add the pinned release to your manifest and run `yerux lock`.
 
 ```toml
 [dependencies]
@@ -222,7 +222,7 @@ routes.layer(yawl.Layer<Site>.CatchPanic)
 
 A panic inside it is logged (method, path, request id, message and position) and answered 500; the worker and the
 connection go on. `CatchPanicWith(function)` chooses the answer. It is built on `std.recover`, which is
-**experimental** and needs Yerux 3.4.0 or newer. What it cannot undo:
+**experimental** and needs Yerux 3.5.0 or newer. What it cannot undo:
 
 - a `Locked` or `Mutex` held by the code that panicked stays **poisoned**: every later access panics, so those
   requests answer 500 until the process is restarted (an `RwLock` is not released at all, and they would wait);
