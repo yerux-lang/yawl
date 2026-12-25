@@ -1,0 +1,61 @@
+// mode: run
+import std.http.server
+import std.time
+import yawl
+import testing
+
+struct Site { name: String }
+
+fn ok(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> { return Ok(yawl.text("ok")) }
+
+fn slow(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  time.sleep_ms(30)
+  return Ok(yawl.text("late"))
+}
+
+fn api_key(site: view Site, req: view yawl.Request) -> String { return req.header("x-key").unwrap_or(String.new()) }
+
+fn keyed(name: view String) -> List<String> {
+  var headers = List<String>.new()
+  headers.push("x-key: {name}")
+  return move headers
+}
+
+test "route_with gives a deadline to one route" {
+  var routes = yawl.router<Site>()
+  routes.get("/slow", slow)
+  routes.get("/short", slow)
+  routes.route_with(yawl.Layer<Site>.Timeout(1))
+  routes.layer(yawl.Layer<Site>.Timeout(60000))
+  let client = testing.client(yawl.app(Site { name: String.from("s") }, move routes))
+  assert(client.get("/slow").status == 200)
+  assert(client.get("/short").status == 408)
+}
+
+test "route_with covers every method of any and nothing registered before" {
+  var routes = yawl.router<Site>()
+  routes.get("/free", ok)
+  routes.any("/small", ok)
+  routes.route_with(yawl.Layer<Site>.BodyLimit(2))
+  let client = testing.client(yawl.app(Site { name: String.from("s") }, move routes))
+  let none = List<String>.new()
+  assert(client.send("POST", "/small", none, "abc").status == 413)
+  assert(client.send("PUT", "/small", none, "abc").status == 413)
+  assert(client.send("POST", "/small", none, "ab").status == 200)
+  assert(client.get("/free").status == 200)
+}
+
+test "a quota per key of the request" {
+  var routes = yawl.router<Site>()
+  routes.get("/api", ok)
+  routes.route_with(yawl.Layer<Site>.KeyRate(Shared.new(yawl.rate_limit_per_client(2, 60000)), api_key))
+  let client = testing.client(yawl.app(Site { name: String.from("s") }, move routes))
+  let a = keyed("a")
+  let b = keyed("b")
+  assert(client.send("GET", "/api", a, "").status == 200)
+  assert(client.send("GET", "/api", a, "").status == 200)
+  let refused = client.send("GET", "/api", a, "")
+  assert(refused.status == 429)
+  assert(!testing.header(refused, "Retry-After").is_empty())
+  assert(client.send("GET", "/api", b, "").status == 200)
+}

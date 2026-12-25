@@ -890,6 +890,10 @@ pub enum Layer<S> {
   Rate(Shared<RateLimit>),
   /// 429 for a client address that used up its own quota (see `rate_limit_per_client`)
   ClientRate(Shared<ClientLimits>),
+  /// As `ClientRate`, with one quota for each key the function gives: an API key, a user, a tenant. Keys share the
+  /// bounded table of the limiter; an empty key is a key like any other. A layer the function depends on (`Bearer`)
+  /// has to run before this one, so add it after this one.
+  KeyRate(Shared<ClientLimits>, shared fn(view S, view Request) -> String),
   /// A strong `ETag` (a hash of the body) on 200 answers to GET and HEAD that have none, and 304 without a body when
   /// the request's `If-None-Match` has it. Put it inside `Gzip`, so that it hashes the plain body. Bodies over 1 MiB and
   /// answers that set a cookie are left alone.
@@ -1122,24 +1126,44 @@ impl < S > Router<S> {
     self.apply_buffered_layer(id)
   }
 
-  fn apply_buffered_layer(mut self, id: Int) {
+  /// Wraps only the route registered last (for `any`, all its methods): a deadline, a quota, a body limit or gzip
+  /// for one route. A layer of the whole router added later runs outside it, and of two `Timeout`s the shorter one
+  /// holds. As `route_layer`, it does not wrap a streaming route.
+  fn route_with(mut self, layer: Layer<S>) {
+    assert(self.entries.len() > 0)
+    let id = self.layers.len()
+    self.layers.push(move layer)
+    var first = self.entries.len() - 1
+    while first > 0 {
+      match self.entries.at(first).target {
+        Alias(_) => { first = first - 1 }
+        _ => { break }
+      }
+    }
+    for i in first..self.entries.len() { self.wrap_entry(i, id) }
+  }
+
+  fn wrap_entry(mut self, at: Int, id: Int) {
     var guards = false
     match self.layers.at(id) {
       Bearer(_) => { guards = true }
       Rate(_) => { guards = true }
       ClientRate(_) => { guards = true }
+      KeyRate(_, _) => { guards = true }
       Validate(_) => { guards = true }
       CatchPanic => { guards = true }
       CatchPanicWith(_) => { guards = true }
       _ => {}
     }
-    for i in 0..self.entries.len() {
-      match self.entries.at(i).target {
-        Stream(_) => {}
-        Socket(_) => { if guards { self.entries.at(i).layers.push(id) } }
-        _ => { self.entries.at(i).layers.push(id) }
-      }
+    match self.entries.at(at).target {
+      Stream(_) => {}
+      Socket(_) => { if guards { self.entries.at(at).layers.push(id) } }
+      _ => { self.entries.at(at).layers.push(id) }
     }
+  }
+
+  fn apply_buffered_layer(mut self, id: Int) {
+    for i in 0..self.entries.len() { self.wrap_entry(i, id) }
   }
 
   /// The routes of `other` under `prefix`, each with the layers it had.
@@ -1330,6 +1354,16 @@ fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Ne
     }
     ClientRate(limits) => {
       let who = req.remote_addr().unwrap_or(String.new())
+      let wait = limits.get().retry_after(who)
+      if wait > 0 {
+        var answer = server.text(429, "request rate exceeded")
+        server.add_header(answer, "Retry-After", "{wait}")
+        return move answer
+      }
+      return step(table, state, req, rest)
+    }
+    KeyRate(limits, key) => {
+      let who = key(state, req)
       let wait = limits.get().retry_after(who)
       if wait > 0 {
         var answer = server.text(429, "request rate exceeded")

@@ -46,7 +46,7 @@ fn main() {
 | `utoipa` | `r.doc(yawl.operation(..))`, `r.serve_openapi(path, title, version)` |
 | `Rejection`, `(StatusCode, String)` | `Result<yawl.Response, yawl.Rejection>`, `yawl.reject(code, message)`, `reject_json(code, message)`, `reject_with(response)` |
 | `IntoResponse` | the trait `yawl.IntoResponse`; for your errors, write `rejection_from_your_error` and use `?` |
-| `.layer(..)`, `.route_layer(..)` | `r.layer(yawl.Layer<S>.Trace)`, `r.route_layer(..)`: `Trace`, `Timeout(ms)`, `BodyLimit(bytes)`, `Cors(yawl.cors(origin))`, `SameOrigin(origins)`, `SetHeader(n, v)`, `FromFn(f)`, `Rate(Shared.new(yawl.rate_limit(max, window_ms)))`, `ClientRate(Shared.new(yawl.rate_limit_per_client(max, window_ms)))`, `ETag`, `Gzip`, `Decompress(max_bytes)`, `Concurrency(Shared.new(yawl.concurrency_limit(n)))` |
+| `.layer(..)`, `.route_layer(..)` | `r.layer(yawl.Layer<S>.Trace)`, `r.route_layer(..)`: `Trace`, `Timeout(ms)`, `BodyLimit(bytes)`, `Cors(yawl.cors(origin))`, `SameOrigin(origins)`, `SetHeader(n, v)`, `FromFn(f)`, `Rate(Shared.new(yawl.rate_limit(max, window_ms)))`, `ClientRate(Shared.new(yawl.rate_limit_per_client(max, window_ms)))`, `ETag`, `Gzip`, `Decompress(max_bytes)`, `Concurrency(Shared.new(yawl.concurrency_limit(n)))`, `KeyRate(limits, key)`; `r.route_with(..)` wraps only the last route |
 | `middleware::from_fn` | `fn f(state: view S, req: mut yawl.Request, next: view yawl.Next<S>) -> yawl.Response`, then `next.run(state, req)` |
 | `Extension` | `req.extensions` (`Map<String, String>`) |
 | `SetResponseHeader` presets | `r.wrap(yawl.secure_headers<S>())` |
@@ -99,6 +99,17 @@ routes.layer(yawl.Layer<State>.Trace)
 
 `Bearer` answers 401 without a token `verify` accepts, and hands what it returned to the handler as
 `req.subject()?`. How tokens are made is yours: the [auth example](examples/auth/) signs JWTs.
+
+`route_with` wraps the route registered last and no other, for a deadline, a quota or a limit of its own.
+`KeyRate` counts by whatever the function reads from the request:
+
+```
+fn api_key(state: view State, req: view yawl.Request) -> String { return req.header("x-api-key").unwrap_or(String.new()) }
+
+routes.get("/report", report)
+routes.route_with(yawl.Layer<State>.Timeout(500))
+routes.route_with(yawl.Layer<State>.KeyRate(Shared.new(yawl.rate_limit_per_client(100, 60000)), api_key))
+```
 
 ## Layer stacks and typed errors
 
@@ -265,7 +276,7 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 | Routing | methods, `HEAD` for `GET` routes, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir, automatic `OPTIONS`, canonical-path redirect (trailing and doubled slashes) | mounting another service, typed paths |
 | Extractors | path, query (typed and repeated), form, multipart, JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed), bearer, basic credentials, matched path, request id, connection address, request deadline | automatic injection by handler signature (no reflection), private (encrypted) cookies, raw byte streams |
 | Responses | text, HTML, JSON, NDJSON, status, headers, cookies with attributes (`Secure`, `SameSite`, `__Host-` rules) and their removal, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
-| Middleware | metrics with latency histograms, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit (global and per client address), gzip, `ETag` with 304, secure headers preset, set header, bearer, request id, CSRF protection (`SameOrigin`), concurrency limit with load shedding, request decompression (gzip, bounded), catch-panic (`CatchPanic`), request validation (`Validate`), request header set and propagation, server-side sessions (from `std.http.server`) | preempting a running handler (not in the language: a handler stops itself with `check_deadline`), deflate and brotli (only gzip in the library), retry and buffering (client-side tower layers) |
+| Middleware | metrics with latency histograms, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit (global, per client address, per request key), layers for a single route (`route_with`: deadline, quota, body limit, gzip), gzip, `ETag` with 304, secure headers preset, set header, bearer, request id, CSRF protection (`SameOrigin`), concurrency limit with load shedding, request decompression (gzip, bounded), catch-panic (`CatchPanic`), request validation (`Validate`), request header set and propagation, server-side sessions (from `std.http.server`) | preempting a running handler (not in the language: a handler stops itself with `check_deadline`), deflate and brotli (only gzip in the library), retry and buffering (client-side tower layers) |
 | State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`): a handler is a plain function value that cannot capture a projection of the state, so a state that holds several parts hands each to its handlers by field (`site.db`); per-extractor custom rejections |
 | Serving | WebSocket routes, threads, graceful shutdown, in-process test client | TLS and HTTP/2 (use a reverse proxy, see above), Unix sockets, WebSocket subprotocols and extensions |
 | Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat, issue tracker with uploads to disk | SQL database, templates, reverse proxy, OAuth |

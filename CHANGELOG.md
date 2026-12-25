@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `Router.route_with(layer)`: a layer for the route registered last only (a deadline, a quota, a body limit, gzip).
+- `Layer.KeyRate(limits, key)`: a quota for each key a function takes from the request (API key, user, tenant).
 - `Layer.CatchPanic` and `Layer.CatchPanicWith(function)`: a panic in a buffered request is logged and answered 500
   and the server goes on (`std.recover`, experimental; needs Yerux 3.4.0).
 - `Layer.Validate(check)`, `Layer.SetRequestHeader(name, value)` and `Layer.PropagateHeader(name)`.

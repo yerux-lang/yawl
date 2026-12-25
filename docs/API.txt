@@ -50,6 +50,7 @@ yawl: Layer.Decompress(Int)
 yawl: Layer.ETag
 yawl: Layer.FromFn(shared fn(view S, mut Request, view Next<S>) -> Response)
 yawl: Layer.Gzip
+yawl: Layer.KeyRate(Shared<ClientLimits>, shared fn(view S, view Request) -> String)
 yawl: Layer.MapResponse(shared fn(view S, view Request, Response) -> Response)
 yawl: Layer.PropagateHeader(String)
 yawl: Layer.Rate(Shared<RateLimit>)
@@ -111,12 +112,14 @@ yawl: Router.fn put(mut self, pattern: view String, handler: shared fn(view S, m
 yawl: Router.fn redirect_trailing_slash(mut self)
 yawl: Router.fn route(mut self, method: view String, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn route_layer(mut self, layer: Layer<S>)
+yawl: Router.fn route_with(mut self, layer: Layer<S>)
 yawl: Router.fn route_wrap(mut self, layers: Stack<S>)
 yawl: Router.fn serve_dir(mut self, prefix: view String, folder: view String)
 yawl: Router.fn serve_file(mut self, pattern: view String, folder: view String, name: view String)
 yawl: Router.fn serve_metrics(mut self, pattern: view String, counted: Shared<Metrics>)
 yawl: Router.fn serve_openapi(mut self, pattern: view String, title: view String, version: view String)
 yawl: Router.fn wrap(mut self, layers: Stack<S>)
+yawl: Router.fn wrap_entry(mut self, at: Int, id: Int)
 yawl: Router.fn ws(mut self, pattern: view String, handler: shared fn(view S, view Request, mut websocket.Socket))
 yawl: Stack.fn with(self, layer: Layer<S>) -> Stack<S>
 yawl: enum Layer
