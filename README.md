@@ -4,13 +4,15 @@
 
 Yawl is a typed HTTP router over `std.http.server`. It builds its route table once and shares it with workers.
 
+Current version: **1.1.0** ([changes](CHANGELOG.md)).
+
 ## Installation
 
 Use Yerux 3.5.0 or newer: the panic boundary needs `std.recover`. Add the pinned release to your manifest and run `yerux lock`.
 
 ```toml
 [dependencies]
-yawl = { git = "https://github.com/yerux-lang/yawl.git", tag = "v1.0.0" }
+yawl = { git = "https://github.com/yerux-lang/yawl.git", tag = "v1.1.0" }
 ```
 
 ```yerux

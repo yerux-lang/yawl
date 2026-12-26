@@ -1,11 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
+
+Per-route layers, quotas, panic catching, request validation, cookies and hardening layers. Needs Yerux 3.5.0 or
+newer.
 
 - `Router.route_with(layer)`: a layer for the route registered last only (a deadline, a quota, a body limit, gzip).
 - `Layer.KeyRate(limits, key)`: a quota for each key a function takes from the request (API key, user, tenant).
 - `Layer.CatchPanic` and `Layer.CatchPanicWith(function)`: a panic in a buffered request is logged and answered 500
-  and the server goes on (`std.recover`, experimental; needs Yerux 3.4.0).
+  and the server goes on (`std.recover`, experimental).
 - `Layer.Validate(check)`, `Layer.SetRequestHeader(name, value)` and `Layer.PropagateHeader(name)`.
 - `Layer.Concurrency` gives its place back also when a panic unwinds the request.
 - `Layer.Timeout` now gives the request a deadline: `req.expired()`, `req.remaining_ms()` and `req.check_deadline()?` let a slow
@@ -20,13 +23,25 @@
 - Security: `Decompress` refuses a gzip body whose declared size is over the limit before inflating it; the
   `Bearer` scheme is matched without regard to case; `req.multipart()` answers 415 (was 400) for another content type.
 - README: what Yerux cannot offer (preempting a handler, TLS, HTTP/2, private cookies, substates) and why.
-
 - `Layer.Decompress(max)`: gzip request bodies are inflated for the handler (415 for other encodings, 400 for
   a broken stream, 413 past `max` plain bytes).
 - `Layer.Concurrency` with `yawl.concurrency_limit(n)`: 503 with `Retry-After` when `n` requests are running.
 - `Router.redirect_trailing_slash()`: routed paths written with a trailing slash or empty segments are redirected (308) to the canonical form, never to another site.
 - `Router.auto_options()`: `OPTIONS` on a known path answers 204 with `Allow`.
 - `Request.remote_addr()`: the address of the client end of the connection.
+- A panic or a rejection in `Layer.Validate` and `Layer.CatchPanic` also guards the WebSocket handshake.
+- Documentation website built from `docs/`.
+
+### Check when updating
+
+- `Layer` has new variants: a `match` over it needs a `_` arm.
+- `req.multipart()` answers 415 (was 400) for another content type.
+
+### Experimental and limits
+
+- Experimental underneath: `Layer.CatchPanic` (`std.recover`); a lock held by the code that panicked stays poisoned.
+- `Layer.Timeout` cannot interrupt a running handler; the handler has to check its deadline.
+- No TLS, HTTP/2, private cookies or substates: put a proxy in front for TLS. Rate limits and quotas are per process.
 
 ## 1.0.0
 
