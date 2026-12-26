@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Tests for CORS and its preflight, `FromFn` layers and `extensions`, `req.form()`, `Gzip` compression and
+  `matched_path`. No change of behavior.
+
 ## 1.1.0
 
 Per-route layers, quotas, panic catching, request validation, cookies and hardening layers. Needs Yerux 3.5.0 or

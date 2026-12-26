@@ -1,0 +1,145 @@
+// CORS, your own middleware (FromFn), what it leaves in `extensions`, forms, compression and the matched path.
+import yawl
+import testing
+import std.compress
+import std.http.server
+
+struct Site { name: String }
+
+fn page(_site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var body = String.new()
+  for i in 0..100 { body.push_str("yawl ") }
+  return Ok(yawl.text(body))
+}
+
+fn short(_site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("short"))
+}
+
+fn fields(_site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let found = req.form()?
+  var out = String.new()
+  for i in 0..found.len() { out.push_str("[{found.at(i).0}={found.at(i).1}]") }
+  return Ok(yawl.text(out))
+}
+
+fn who(_site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var seen = String.from("nobody")
+  if req.extensions.contains("user") { seen = req.extensions.vals.at(req.extensions.find("user")).clone() }
+  return Ok(yawl.text("{seen} on {req.matched_path()}"))
+}
+
+// lets the holder of a key in, leaves its name for the handler and marks the answer
+fn gate(site: view Site, req: mut yawl.Request, next: view yawl.Next<Site>) -> yawl.Response {
+  if !req.header("x-key").unwrap_or(String.new()).eq("open") { return yawl.empty(401) }
+  req.extensions.insert(String.from("user"), site.name.clone())
+  var answer = next.run(site, req)
+  server.add_header(answer, "X-Gate", "passed")
+  return move answer
+}
+
+fn site() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get("/page", page)
+  routes.get("/packed", page)
+  routes.route_with(yawl.Layer<Site>.Gzip)
+  routes.get("/tiny", short)
+  routes.route_with(yawl.Layer<Site>.Gzip)
+  routes.get("/form", fields)
+  routes.post("/form", fields)
+  routes.get("/open/:id", who)
+  routes.get("/users/:id", who)
+  routes.route_with(yawl.Layer<Site>.FromFn(gate))
+  // the same gate over a CatchPanic, which hands the handler a copy of the request
+  routes.get("/guarded/:id", who)
+  routes.route_with(yawl.Layer<Site>.CatchPanic)
+  routes.route_with(yawl.Layer<Site>.FromFn(gate))
+  routes.wrap(yawl.stack<Site>().with(yawl.Layer<Site>.Cors(yawl.cors("https://app.example"))))
+  return yawl.app(Site { name: String.from("ann") }, move routes)
+}
+
+fn lines(first: view String, second: view String) -> List<String> {
+  var headers = List<String>.new()
+  if !first.is_empty() { headers.push(first.clone()) }
+  if !second.is_empty() { headers.push(second.clone()) }
+  return move headers
+}
+
+test "CORS names the allowed origin, and no other" {
+  let client = testing.client(site())
+  let ours = client.send("GET", "/page", lines("Origin: https://app.example", ""), "")
+  assert(ours.status == 200)
+  assert_eq(testing.header(ours, "Access-Control-Allow-Origin"), "https://app.example")
+  assert_eq(testing.header(ours, "Vary"), "Origin")
+  let theirs = client.send("GET", "/page", lines("Origin: https://evil.example", ""), "")
+  assert(theirs.status == 200)
+  assert_eq(testing.header(theirs, "Access-Control-Allow-Origin"), "")
+  assert_eq(testing.header(client.get("/page"), "Access-Control-Allow-Origin"), "")
+}
+
+test "CORS answers the preflight of what it allows" {
+  let client = testing.client(site())
+  let asked = "Access-Control-Request-Method: POST"
+  let ok = client.send("OPTIONS", "/form", lines("Origin: https://app.example", asked), "")
+  assert(ok.status == 204)
+  assert_eq(testing.header(ok, "Access-Control-Allow-Origin"), "https://app.example")
+  assert_eq(testing.header(ok, "Access-Control-Allow-Methods"), "GET, HEAD, POST, PUT, PATCH, DELETE")
+  assert_eq(testing.header(ok, "Access-Control-Allow-Headers"), "content-type, authorization")
+  assert_eq(testing.header(ok, "Access-Control-Max-Age"), "600")
+  let stranger = client.send("OPTIONS", "/form", lines("Origin: https://evil.example", asked), "")
+  assert(stranger.status == 403)
+  assert_eq(testing.header(stranger, "Access-Control-Allow-Origin"), "")
+  let method = client.send("OPTIONS", "/form", lines("Origin: https://app.example", "Access-Control-Request-Method: TRACE"), "")
+  // no route answers TRACE: whatever comes back, it does not allow the call
+  assert_eq(testing.header(method, "Access-Control-Allow-Origin"), "")
+  assert_eq(testing.header(method, "Access-Control-Allow-Methods"), "")
+  var odd = lines("Origin: https://app.example", asked)
+  odd.push("Access-Control-Request-Headers: X-Other")
+  assert(client.send("OPTIONS", "/form", odd, "").status == 403)
+}
+
+test "a middleware of your own runs around the handler and leaves extensions for it" {
+  let client = testing.client(site())
+  let refused = client.get("/users/7")
+  assert(refused.status == 401)
+  assert_eq(testing.header(refused, "X-Gate"), "")
+  let inside = client.send("GET", "/users/7", lines("X-Key: open", ""), "")
+  assert(inside.status == 200)
+  assert(inside.body.eq("ann on /users/:id"))
+  assert_eq(testing.header(inside, "X-Gate"), "passed")
+  let guarded = client.send("GET", "/guarded/7", lines("X-Key: open", ""), "")
+  assert(guarded.body.eq("ann on /guarded/:id"))
+  // only that route has the layer
+  assert(client.get("/open/7").body.eq("nobody on /open/:id"))
+}
+
+test "a form is read from the body of a POST and the query of a GET" {
+  let client = testing.client(site())
+  let kind = "Content-Type: application/x-www-form-urlencoded"
+  let posted = client.send("POST", "/form?x=no", lines(kind, ""), "name=Ann+Lee&note=a%26b&empty=")
+  assert(posted.status == 200)
+  assert(posted.body.eq("[name=Ann Lee][note=a&b][empty=]"))
+  assert(client.get("/form?q=a+b&n=1").body.eq("[q=a b][n=1]"))
+  assert(client.send("POST", "/form", lines("Content-Type: text/plain", ""), "a=1").status == 415)
+  assert(client.send("POST", "/form", lines(kind, ""), "a=%zz").status == 400)
+}
+
+test "Gzip compresses a long text for a client that takes it" {
+  let client = testing.client(site())
+  let plain = client.get("/page")
+  let packed = client.send("GET", "/packed", lines("Accept-Encoding: gzip", ""), "")
+  assert_eq(testing.header(packed, "Content-Encoding"), "gzip")
+  assert(packed.body.len() < plain.body.len() / 2)
+  match compress.gunzip(packed.body) {
+    Ok(text) => { assert(text.eq(plain.body)) }
+    Err(_) => { assert(false) }
+  }
+  let unasked = client.get("/packed")
+  assert_eq(testing.header(unasked, "Content-Encoding"), "")
+  assert(unasked.body.eq(plain.body))
+  let tiny = client.send("GET", "/tiny", lines("Accept-Encoding: gzip", ""), "")
+  assert_eq(testing.header(tiny, "Content-Encoding"), "")
+  assert(tiny.body.eq("short"))
+  // the route without the layer
+  assert_eq(testing.header(client.send("GET", "/page", lines("Accept-Encoding: gzip", ""), ""), "Content-Encoding"), "")
+}
