@@ -134,6 +134,50 @@ return Err(yawl.fail(StoreError.Busy))
 Shared state is the `S` of `yawl.app(state, routes)`: every handler and layer gets `view S`. `serve_file(path,
 folder, name)` serves one file and `serve_dir` a folder.
 
+## Composing layers
+
+```
+let admin = yawl.stack<Site>().with(yawl.Layer<Site>.Bearer(verify)).with(yawl.Layer<Site>.MapRequest(tag))
+routes.wrap(yawl.stack<Site>()
+  .with(yawl.Layer<Site>.Trace)
+  .when(is_admin, move admin)       // fn is_admin(site: view Site, req: view yawl.Request) -> Bool
+  .option(debug_header))            // Option<yawl.Layer<Site>>
+```
+
+`when` asks `check` once, as the request reaches the group, and also applies it to CORS preflights and WebSocket
+handshakes (a group holding `Bearer`, `Rate`, `Validate` or `CatchPanic` guards the handshake). The OpenAPI
+document does not mark conditional authentication. `append` joins two stacks.
+
+## Parts of the state
+
+Axum's `FromRef` substates are written as traits: a handler that only needs the database says so, and runs with any
+state that has one.
+
+```
+trait HasDatabase { fn database(view self) -> String }
+impl HasDatabase for Site { .. }
+
+fn list<S: HasDatabase>(state: view S, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> { .. }
+
+routes.get("/books", list<Site>)
+```
+
+## Uploads and server-sent events
+
+`let form = req.multipart_form()?` separates text fields from files: `Upload.from_form(form.fields)?` types the
+fields and `form.file("cover")?` gives the file (422 without it). The whole body is in memory, bounded by the
+body limit.
+
+```
+fn ticks(site: view Site, req: view yawl.Request, out: mut server.Stream) {
+  if !out.start(200, "text/event-stream") { return }
+  let _ = out.send(yawl.event().name("tick").id("1").retry(3000).data("hello").encode())
+  let _ = out.send(yawl.keep_alive())
+}
+```
+
+`req.last_event_id()` is where a reconnecting browser left off.
+
 ## Nested JSON
 
 `yawl.typed` reads a JSON body into your own structs; each type says how it is read, and a 422 lists every
@@ -276,10 +320,10 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 | Area | Covered | Pending or not possible yet |
 |---|---|---|
 | Routing | methods, `HEAD` for `GET` routes, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir, automatic `OPTIONS`, canonical-path redirect (trailing and doubled slashes) | mounting another service, typed paths |
-| Extractors | path, query (typed and repeated), form, multipart, JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed), bearer, basic credentials, matched path, request id, connection address, request deadline | automatic injection by handler signature (no reflection), private (encrypted) cookies, raw byte streams |
+| Extractors | path, query (typed and repeated), form, multipart (typed fields and files), JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed), bearer, basic credentials, matched path, request id, connection address, request deadline | automatic injection by handler signature (no reflection), private (encrypted) cookies, raw byte streams |
 | Responses | text, HTML, JSON, NDJSON, status, headers, cookies with attributes (`Secure`, `SameSite`, `__Host-` rules) and their removal, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
-| Middleware | metrics with latency histograms, layer stacks, `FromFn`, `MapResponse`, trace, timeout, body limit, CORS, rate limit (global, per client address, per request key), layers for a single route (`route_with`: deadline, quota, body limit, gzip), gzip, `ETag` with 304, secure headers preset, set header, bearer, request id, CSRF protection (`SameOrigin`), concurrency limit with load shedding, request decompression (gzip, bounded), catch-panic (`CatchPanic`), request validation (`Validate`), request header set and propagation, server-side sessions (from `std.http.server`) | preempting a running handler (not in the language: a handler stops itself with `check_deadline`), deflate and brotli (only gzip in the library), retry and buffering (client-side tower layers) |
-| State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates (`FromRef`): a handler is a plain function value that cannot capture a projection of the state, so a state that holds several parts hands each to its handlers by field (`site.db`); per-extractor custom rejections |
+| Middleware | metrics with latency histograms, layer stacks (`append`, `when`, `option`), `FromFn`, `MapRequest`, `MapResponse`, trace, timeout, body limit, CORS, rate limit (global, per client address, per request key), layers for a single route (`route_with`: deadline, quota, body limit, gzip), gzip, `ETag` with 304, secure headers preset, set header, bearer, request id, CSRF protection (`SameOrigin`), concurrency limit with load shedding, request decompression (gzip, bounded), catch-panic (`CatchPanic`), request validation (`Validate`), request header set and propagation, server-side sessions (from `std.http.server`) | preempting a running handler (not in the language: a handler stops itself with `check_deadline`), deflate and brotli (only gzip in the library), retry and buffering (client-side tower layers) |
+| State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates by projection (`FromRef`): a handler cannot capture one, so it names the part it needs as a trait (see Parts of the state); per-extractor custom rejections |
 | Serving | WebSocket routes, threads, graceful shutdown, in-process test client | TLS and HTTP/2 (use a reverse proxy, see above), Unix sockets, WebSocket subprotocols and extensions |
 | Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat, issue tracker with uploads to disk | SQL database, templates, reverse proxy, OAuth |
 | Docs | this reference, getting started, cookbook, benchmarks, API stability, migration | per-topic guides |

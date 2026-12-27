@@ -35,6 +35,12 @@ yawl: Cookie.fn path(self, path: view String) -> Cookie
 yawl: Cookie.fn same_site(self, mode: view String) -> Cookie
 yawl: Cookie.fn script_readable(self) -> Cookie
 yawl: Cookie.fn secure(self) -> Cookie
+yawl: Event.fn comment(self, text: view String) -> Event
+yawl: Event.fn data(self, data: view String) -> Event
+yawl: Event.fn encode(view self) -> String
+yawl: Event.fn id(self, id: view String) -> Event
+yawl: Event.fn name(self, name: view String) -> Event
+yawl: Event.fn retry(self, milliseconds: Int) -> Event
 yawl: Gate.fn enter(view self) -> Bool
 yawl: Gate.fn leave(view self)
 yawl: IntoResponse.fn into_response(self) -> Response
@@ -51,6 +57,7 @@ yawl: Layer.ETag
 yawl: Layer.FromFn(shared fn(view S, mut Request, view Next<S>) -> Response)
 yawl: Layer.Gzip
 yawl: Layer.KeyRate(Shared<ClientLimits>, shared fn(view S, view Request) -> String)
+yawl: Layer.MapRequest(shared fn(view S, mut Request))
 yawl: Layer.MapResponse(shared fn(view S, view Request, Response) -> Response)
 yawl: Layer.PropagateHeader(String)
 yawl: Layer.Rate(Shared<RateLimit>)
@@ -61,6 +68,9 @@ yawl: Layer.SetRequestHeader(String, String)
 yawl: Layer.Timeout(Int)
 yawl: Layer.Trace
 yawl: Layer.Validate(shared fn(view S, view Request) -> Result<Bool, Rejection>)
+yawl: Layer.When(shared fn(view S, view Request) -> Bool, List<Layer<S>>)
+yawl: Multipart.fn field(view self, name: view String) -> Option<String>
+yawl: Multipart.fn file(view self, name: view String) -> Result<server.Part, Rejection>
 yawl: Next.fn run(view self, state: view S, req: mut Request) -> Response
 yawl: Operation.fn field(self, name: view String, kind: view String) -> Operation
 yawl: Operation.fn optional_field(self, name: view String, kind: view String) -> Operation
@@ -81,8 +91,10 @@ yawl: Request.fn header(view self, name: view String) -> Option<String>
 yawl: Request.fn json_body(view self) -> Result<json.Value, Rejection>
 yawl: Request.fn json_fields(view self) -> Result < List < (String, String) >, Rejection >
 yawl: Request.fn json_lines(view self) -> Result<List<json.Value>, Rejection>
+yawl: Request.fn last_event_id(view self) -> Option<String>
 yawl: Request.fn matched_path(view self) -> String
 yawl: Request.fn multipart(view self) -> Result<List<server.Part>, Rejection>
+yawl: Request.fn multipart_form(view self) -> Result<Multipart, Rejection>
 yawl: Request.fn param(view self, name: view String) -> Result<String, Rejection>
 yawl: Request.fn param_int(view self, name: view String) -> Result<Int, Rejection>
 yawl: Request.fn query_all(view self, name: view String) -> List<String>
@@ -121,6 +133,9 @@ yawl: Router.fn serve_openapi(mut self, pattern: view String, title: view String
 yawl: Router.fn wrap(mut self, layers: Stack<S>)
 yawl: Router.fn wrap_entry(mut self, at: Int, id: Int)
 yawl: Router.fn ws(mut self, pattern: view String, handler: shared fn(view S, view Request, mut websocket.Socket))
+yawl: Stack.fn append(self, other: Stack<S>) -> Stack<S>
+yawl: Stack.fn option(self, layer: Option<Layer<S>>) -> Stack<S>
+yawl: Stack.fn when(self, check: shared fn(view S, view Request) -> Bool, other: Stack<S>) -> Stack<S>
 yawl: Stack.fn with(self, layer: Layer<S>) -> Stack<S>
 yawl: enum Layer
 yawl: fn app<S>(state: S, routes: Router<S>) -> App<S>
@@ -132,11 +147,13 @@ yawl: fn cookie(name: view String, value: view String) -> Cookie
 yawl: fn cors(origin: view String) -> CorsRules
 yawl: fn created(location: view String, value: view json.Value) -> Response
 yawl: fn empty(code: Int) -> Response
+yawl: fn event() -> Event
 yawl: fn fail<E: IntoResponse>(error: E) -> Rejection
 yawl: fn header(answer: mut Response, name: view String, value: view String)
 yawl: fn html(body: view String) -> Response
 yawl: fn json_lines(values: view List<json.Value>) -> Response
 yawl: fn json_response(value: view json.Value) -> Response
+yawl: fn keep_alive() -> String
 yawl: fn metrics() -> Metrics
 yawl: fn no_content() -> Response
 yawl: fn openapi<S>(table: view Router<S>, title: view String, version: view String) -> json.Value
@@ -165,8 +182,10 @@ yawl: struct App
 yawl: struct ClientLimits
 yawl: struct Cookie
 yawl: struct CorsRules
+yawl: struct Event
 yawl: struct Gate
 yawl: struct Metrics
+yawl: struct Multipart
 yawl: struct Next
 yawl: struct Operation
 yawl: struct RateLimit

@@ -13,3 +13,5 @@
 : Target\.
 : enum Target$
 : struct Entry$
+: Layer\.Chosen
+: Router\.fn adopt\(

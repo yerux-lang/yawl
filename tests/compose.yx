@@ -1,0 +1,173 @@
+// Stacks that compose (append, when, option), MapRequest, typed multipart, server-sent events and handlers that
+// ask only for the part of the state they use.
+import yawl
+import testing
+import std.http.server
+import std.json
+import std.net
+import std.validation
+import std.websocket
+
+struct Site { database: String, mailer: String }
+
+// state layering: a handler names what it needs as a trait, and any state that has it will do
+trait HasDatabase { fn database(view self) -> String }
+
+impl HasDatabase for Site { fn database(view self) -> String { return self.database.clone() } }
+
+fn stored<S: HasDatabase>(state: view S, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text(state.database()))
+}
+
+fn echo(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let seen = req.header("x-seen").unwrap_or(String.from("-"))
+  return Ok(yawl.text("{seen} {req.path}"))
+}
+
+fn mark(site: view Site, req: mut yawl.Request) { req.headers.push((String.from("X-Seen"), site.mailer.clone())) }
+
+fn api(site: view Site, req: view yawl.Request) -> Bool { return req.path.starts_with("/api/") }
+
+fn check(site: view Site, token: view String) -> Option<String> {
+  if token.eq("good") { return Some(String.from("ana")) }
+  return None
+}
+
+fn composed() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get("/api/echo", echo)
+  routes.get("/open", echo)
+  routes.get("/db", stored<Site>)
+  let inner = yawl.stack<Site>().with(yawl.Layer<Site>.MapRequest(mark)).with(yawl.Layer<Site>.Bearer(check))
+  let outer = yawl.stack<Site>().option(Some(yawl.Layer<Site>.SetHeader(String.from("X-On"), String.from("1"))))
+  let none: Option<yawl.Layer<Site>> = None
+  routes.wrap(outer.option(move none).append(yawl.stack<Site>().when(api, move inner)))
+  return yawl.app(Site { database: String.from("books.db"), mailer: String.from("smtp") }, move routes)
+}
+
+test "stacks compose, and `when` guards only the requests it accepts" {
+  let client = testing.client(composed())
+  let open = client.get("/open")
+  assert_eq(open.body, "- /open")
+  assert_eq(testing.header(open, "X-On"), "1")
+  assert_eq(client.get("/api/echo").status, 401)
+  var headers = List<String>.new()
+  headers.push(String.from("Authorization: Bearer good"))
+  assert_eq(client.send("GET", "/api/echo", headers, "").body, "smtp /api/echo")
+  assert_eq(client.get("/db").body, "books.db")
+}
+
+test "a `when` group survives nest, nests in another and is built again and again" {
+  for round in 0..4 {
+    var group = yawl.router<Site>()
+    group.get("/echo", echo)
+    let deep = yawl.stack<Site>().when(api, yawl.stack<Site>().with(yawl.Layer<Site>.Bearer(check)))
+    group.wrap(yawl.stack<Site>().when(api, move deep))
+    var routes = yawl.router<Site>()
+    routes.layer(yawl.Layer<Site>.SetHeader(String.from("X-Outer"), String.from("1")))
+    routes.get("/api/plain", echo)
+    routes.nest("/api/v1", move group)
+    let client = testing.client(yawl.app(Site { database: String.new(), mailer: String.new() }, move routes))
+    assert_eq(client.get("/api/v1/echo").status, 401)
+    assert_eq(client.get("/api/plain").body, "- /api/plain")
+    var headers = List<String>.new()
+    headers.push(String.from("Authorization: Bearer good"))
+    assert_eq(client.send("GET", "/api/v1/echo", headers, "").body, "- /api/v1/echo")
+  }
+}
+
+fn chat(site: view Site, req: view yawl.Request, socket: mut websocket.Socket) {}
+
+fn handshake(extra: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push(String.from("Upgrade: websocket"))
+  out.push(String.from("Connection: Upgrade"))
+  out.push(String.from("Sec-WebSocket-Version: 13"))
+  out.push(String.from("Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="))
+  if !extra.is_empty() { out.push(extra.clone()) }
+  return move out
+}
+
+test "a conditional Bearer layer guards a WebSocket handshake and CORS preflight follows the condition" {
+  var routes = yawl.router<Site>()
+  routes.ws("/api/room", chat)
+  routes.ws("/room", chat)
+  routes.get("/api/page", echo)
+  routes.get("/page", echo)
+  let guarded = yawl.stack<Site>().with(yawl.Layer<Site>.Cors(yawl.cors("https://app.example"))).with(yawl.Layer<Site>.Bearer(check))
+  routes.wrap(yawl.stack<Site>().when(api, move guarded))
+  let client = testing.client(yawl.app(Site { database: String.new(), mailer: String.new() }, move routes))
+  assert_eq(client.send("GET", "/api/room", handshake(""), "").status, 401)
+  assert_eq(client.send("GET", "/api/room", handshake("Authorization: Bearer good"), "").status, 101)
+  assert_eq(client.send("GET", "/room", handshake(""), "").status, 101)
+  var asked = List<String>.new()
+  asked.push(String.from("Origin: https://app.example"))
+  asked.push(String.from("Access-Control-Request-Method: GET"))
+  assert_eq(testing.header(client.send("OPTIONS", "/api/page", asked, ""), "Access-Control-Allow-Origin"), "https://app.example")
+  assert_eq(testing.header(client.send("OPTIONS", "/page", asked, ""), "Access-Control-Allow-Origin"), "")
+}
+
+struct Upload { title: String, year: Int }
+
+derive FromForm for Upload
+
+fn upload(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let form = req.multipart_form()?
+  let typed = Upload.from_form(form.fields)?
+  let cover = form.file("cover")?
+  let note = form.field("title").unwrap_or(String.new())
+  return Ok(yawl.text("{typed.title} {typed.year} {cover.filename} {cover.data} {note} {form.files.len()}"))
+}
+
+fn part(name: view String, value: view String) -> String {
+  return "--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+}
+
+fn file_part(name: view String, filename: view String, value: view String) -> String {
+  return "--b\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\n\r\n{value}\r\n"
+}
+
+fn uploads(body: view String) -> server.Response {
+  var routes = yawl.router<Site>()
+  routes.post("/books", upload)
+  let client = testing.client(yawl.app(Site { database: String.new(), mailer: String.new() }, move routes))
+  var headers = List<String>.new()
+  headers.push(String.from("Content-Type: multipart/form-data; boundary=b"))
+  return client.send("POST", "/books", headers, "{body}--b--\r\n")
+}
+
+test "a multipart body gives typed fields and files" {
+  let title = part("title", "Solaris")
+  let year = part("year", "1961")
+  let cover = file_part("cover", "c.png", "PNG")
+  assert_eq(uploads("{title}{year}{cover}").body, "Solaris 1961 c.png PNG Solaris 1")
+  assert_eq(uploads("{title}{cover}").status, 422)
+  assert_eq(uploads("{title}{year}").status, 422)
+  let bad = String.from("x")
+  var raw = bad.clone()
+  raw.push_byte(255)
+  let broken = part("title", raw)
+  assert_eq(uploads("{broken}{year}{cover}").status, 400)
+}
+
+test "a server-sent event is encoded line by line and its fields cannot be injected" {
+  let full = yawl.event().comment("hi").name("tick").id("7").retry(1500).data("a\nb\rc\r\nd")
+  assert_eq(full.encode(), ": hi\nevent: tick\nid: 7\nretry: 1500\ndata: a\ndata: b\ndata: c\ndata: d\n\n")
+  assert_eq(yawl.event().data("").encode(), "data: \n\n")
+  assert_eq(yawl.event().name("x\ndata: forged").id("1\r\n\r\n2").encode(), "event: x data: forged\nid: 1    2\n\n")
+  assert_eq(yawl.keep_alive(), ":\n\n")
+}
+
+fn resume(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text(req.last_event_id().unwrap_or(String.from("start"))))
+}
+
+test "the id a browser resumes from is readable" {
+  var routes = yawl.router<Site>()
+  routes.get("/events", resume)
+  let client = testing.client(yawl.app(Site { database: String.new(), mailer: String.new() }, move routes))
+  assert_eq(client.get("/events").body, "start")
+  var headers = List<String>.new()
+  headers.push(String.from("Last-Event-ID: 41"))
+  assert_eq(client.send("GET", "/events", headers, "").body, "41")
+}

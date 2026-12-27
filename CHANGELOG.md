@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `Layer.MapRequest(function)` and `Layer.When(check, layers)`; `Stack.when`, `Stack.append` and `Stack.option`.
+- `Layer` has new variants, so a `match` over it needs them.
+- `req.multipart_form()`: the text fields (for `T.from_form`) and the files of an upload.
+- Server-sent events: `yawl.event()` with `name`, `id`, `retry`, `comment` and `data`, `yawl.keep_alive()` and
+  `req.last_event_id()`.
+- README: handlers that ask for part of the state through a trait.
 - Tests for CORS and its preflight, `FromFn` layers and `extensions`, `req.form()`, `Gzip` compression and
   `matched_path`. No change of behavior.
 
