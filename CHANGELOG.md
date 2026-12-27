@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.0
+
 - `Layer.MapRequest(function)` and `Layer.When(check, layers)`; `Stack.when`, `Stack.append` and `Stack.option`.
 - `Layer` has new variants, so a `match` over it needs them.
 - `req.multipart_form()`: the text fields (for `T.from_form`) and the files of an upload.
