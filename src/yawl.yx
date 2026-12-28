@@ -294,6 +294,8 @@ pub struct Request {
   matched: String,
   /// what a middleware leaves for the handler
   extensions: Map<String, String>,
+  /// in a streaming route, the headers its layers gave the answer: `start_stream` sends them
+  stream_headers: List < (String, String) >,
 }
 
 fn lookup(pairs: view List < (String, String) >, name: view String) -> Option<String> {
@@ -1181,7 +1183,10 @@ impl < S > Router<S> {
     self.route("GET", pattern, move handler)
   }
 
-  /// Register a streaming GET. Its callback applies its own admission policy before writing headers.
+  /// Register a streaming GET. The layers that decide who gets in wrap it too: `Bearer`, `Rate`, `ClientRate`,
+  /// `KeyRate`, `Validate`, `FromFn`, `SameOrigin`, `CatchPanic` and `When` groups of them; a refusal is answered
+  /// before the handler runs. Layers that change a body do not apply. Begin the answer with `start_stream` to send the
+  /// headers of `SetHeader` and the like.
   fn get_stream(mut self, pattern: view String, handler: shared fn(view S, view Request, mut server.Stream)) {
     self.add("GET", pattern, Target<S>.Stream(move handler))
   }
@@ -1300,7 +1305,7 @@ impl < S > Router<S> {
 
   /// Wraps only the route registered last (for `any`, all its methods): a deadline, a quota, a body limit or gzip
   /// for one route. A layer of the whole router added later runs outside it, and of two `Timeout`s the shorter one
-  /// holds. As `route_layer`, it does not wrap a streaming route.
+  /// holds. As `route_layer`, only the layers that decide who gets in wrap a streaming route (see `get_stream`).
   fn route_with(mut self, layer: Layer<S>) {
     assert(self.entries.len() > 0)
     let id = self.adopt(move layer)
@@ -1333,8 +1338,9 @@ impl < S > Router<S> {
 
   fn wrap_entry(mut self, at: Int, id: Int) {
     let guards = is_guard(self.layers, id)
+    let admits = admits_streams(self.layers, id)
     match self.entries.at(at).target {
-      Stream(_) => {}
+      Stream(_) => { if admits { self.entries.at(at).layers.push(id) } }
       Socket(_) => { if guards { self.entries.at(at).layers.push(id) } }
       _ => { self.entries.at(at).layers.push(id) }
     }
@@ -1386,6 +1392,27 @@ impl < S > Router<S> {
   }
 
   fn merge(mut self, other: Router<S>) { self.nest("", move other) }
+}
+
+// whether a layer wraps a streaming route: the guards, the project's own functions, and what they read or answer with
+fn admits_streams<S>(layers: view List<Layer<S>>, id: Int) -> Bool {
+  match layers.at(id) {
+    FromFn(_) => { return true }
+    SameOrigin(_) => { return true }
+    Cors(_) => { return true }
+    RequestId => { return true }
+    SetHeader(_, _) => { return true }
+    SetRequestHeader(_, _) => { return true }
+    PropagateHeader(_) => { return true }
+    MapRequest(_) => { return true }
+    Chosen(_, group) => {
+      for i in 0..group.len() {
+        if admits_streams(layers, group.at(i)) { return true }
+      }
+      return false
+    }
+    _ => { return is_guard(layers, id) }
+  }
 }
 
 // whether a layer guards the handshake of a WebSocket route
@@ -1507,7 +1534,12 @@ fn arrive<S>(table: view Router<S>, state: view S, req: mut Request, entry: Int)
         _ => { return server.empty(404) }
       }
     }
-    Stream(_) => { return server.empty(405) }
+    Stream(_) => {
+      // `stream` asks the layers this way; a request that got here by `handle` is not a stream
+      if !req.extensions.contains("stream_asked") { return server.empty(405) }
+      req.extensions.insert(String.from("stream_admitted"), String.from("1"))
+      return server.empty(200)
+    }
     Dir(folder) => {
       let file = match lookup(req.params, "file") { Some(value) => { move value } None => { String.new() } }
       return server.static_file(req.raw(), folder, file)
@@ -1789,6 +1821,7 @@ fn request_copy(req: view Request) -> Request {
     query: copy_headers(req.query),
     matched: req.matched.clone(),
     extensions: move extensions,
+    stream_headers: copy_headers(req.stream_headers),
   }
 }
 
@@ -2099,6 +2132,7 @@ fn request_of(raw: view server.Request, query: List < (String, String) >) -> Req
     query: move query,
     matched: String.new(),
     extensions: Map<String, String>.new(),
+    stream_headers: List < (String, String) >.new(),
   }
 }
 
@@ -2196,6 +2230,38 @@ fn identified<S>(table: view Router<S>, id: Int, state: view S, req: mut Request
     _ => {}
   }
   return true
+}
+
+// The head of an answer written on a stream, with `headers`, which `Stream.start` has no room for. The test client has
+// no connection and takes only the status and the content type.
+fn write_head(out: mut server.Stream, status: Int, kind: view String, headers: view List < (String, String) >, more: view String) -> Bool {
+  out.status = status
+  out.content_type = kind.clone()
+  if out.conn.is_none() { return true }
+  var head = String.from("HTTP/1.1 {status} {server.reason(status)}\r\nServer: yerux\r\nContent-Type: {one_line(kind)}\r\n")
+  for i in 0..headers.len() {
+    let name = headers.at(i).0.to_lower()
+    if name.eq("content-type") || name.eq("content-length") || name.eq("connection") { continue }
+    head.push_str("{one_line(headers.at(i).0)}: {one_line(headers.at(i).1)}\r\n")
+  }
+  head.push_str(more)
+  head.push_str("Connection: close\r\n\r\n")
+  return out.write(head)
+}
+
+// what a layer answered instead of the stream, whole
+fn refuse(out: mut server.Stream, answer: view Response) {
+  var kind = String.from("text/plain; charset=utf-8")
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.to_lower().eq("content-type") { kind = answer.headers.at(i).1.clone() }
+  }
+  if write_head(out, answer.status, kind, answer.headers, "Content-Length: {answer.body.len()}\r\n") { let _ = out.send(answer.body) }
+}
+
+/// `out.start` with the headers the layers of the route gave (`SetHeader`, `RequestId`, CORS..), which `out.start`
+/// alone can not send. Call it instead of `out.start`, once; false when the client has gone.
+pub fn start_stream(out: mut server.Stream, req: view Request, status: Int, content_type: view String) -> Bool {
+  return write_head(out, status, content_type, req.stream_headers, "Cache-Control: no-cache\r\n")
 }
 
 /// The limits `serve` uses: 64 workers, since each open stream or WebSocket holds one, and short keep-alive.
@@ -2337,6 +2403,14 @@ impl < S > server.Handler for App<S> {
         set_match(req, found, entry.pattern)
         match entry.target {
           Stream(handler) => {
+            // the layers first: one that refuses answers instead of the handler
+            req.extensions.insert(String.from("stream_asked"), String.from("1"))
+            let verdict = self.run(req, found.id)
+            if !req.extensions.contains("stream_admitted") || verdict.status != 200 {
+              refuse(out, verdict)
+              return
+            }
+            req.stream_headers = copy_headers(verdict.headers)
             if self.held.add(1) >= self.max_held {
               if out.start(503, "text/plain; charset=utf-8") { let _ = out.send("busy") }
             } else {

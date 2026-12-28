@@ -333,8 +333,11 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 `Router.get_stream(pattern, handler)` registers a streaming GET with a callback taking
 `view State, view yawl.Request, mut server.Stream`. Use `start(200, "text/event-stream")` and
 `event(name, data)`. Keep loops bounded and exit when `open()` or `event()` returns false.
-Streams apply admission inside their callback before sending headers. Buffered-response layers, including
-CORS, compression and rate limiting, apply to buffered routes. Stream headers are currently fixed by stdlib.
+The layers that decide who gets in wrap a streaming route too: `Bearer`, `Rate`, `ClientRate`, `KeyRate`,
+`Validate`, `FromFn`, `SameOrigin`, `CatchPanic` and `When` groups of them. A refusal is answered with its headers
+before the callback runs, and `req.subject()` is the one `Bearer` let in. Layers that change a body, such as
+compression, do not apply. `yawl.start_stream(out, req, 200, "text/event-stream")` sends the headers of `SetHeader`,
+CORS and `RequestId`; a plain `out.start` can not.
 
 `yawl.serve_until(app, port, config, stop)` binds to loopback and returns after the shared
 `server.Stop` is requested and active workers have finished their current requests. The auth example exposes an
@@ -345,6 +348,6 @@ the package scope.
 CORS preflight checks the buffered route selected by the requested method, and validates the origin
 and requested header names before permitting it. Buffered 429 responses from the rate layer carry
 `Retry-After` in whole seconds. Wrap the rate layer in CORS if browsers should receive CORS headers on
-those responses. Streaming routes share the quota when their callbacks use the same `RateLimit`.
+those responses. A `Rate` layer counts streaming requests in the same quota.
 
 See the [security policy](SECURITY.md) for deployment assumptions and private reporting.

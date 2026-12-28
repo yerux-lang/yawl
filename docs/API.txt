@@ -175,6 +175,7 @@ yawl: fn serve_with<S>(site: App<S>, port: Int, limits: server.Config) -> Int
 yawl: fn set_cookie(answer: mut Response, c: view Cookie) -> Bool
 yawl: fn set_signed_cookie(answer: mut Response, name: view String, value: view String, key: view String) -> Bool
 yawl: fn stack<S>() -> Stack<S>
+yawl: fn start_stream(out: mut server.Stream, req: view Request, status: Int, content_type: view String) -> Bool
 yawl: fn status(code: Int, answer: Response) -> Response
 yawl: fn temporary_redirect(location: view String) -> Response
 yawl: fn text(body: view String) -> Response

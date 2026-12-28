@@ -169,17 +169,12 @@ fn shutdown(auth: view Auth, req: mut yawl.Request) -> Result<yawl.Response, yaw
   return Ok(yawl.empty(204))
 }
 
+// the layers of the route have already counted the request and checked its token
 fn events(auth: view Auth, req: view yawl.Request, out: mut server.Stream) {
-  if !auth.quota.get().allow() { let _ = out.start(429, "text/plain"); return }
-  let token = match req.bearer() {
-    Ok(value) => { move value }
-    Err(_) => { let _ = out.start(401, "text/plain"); return }
-  }
-  let subject = match subject_of(auth.secret, token) {
-    Ok(value) => { move value }
-    Err(_) => { let _ = out.start(401, "text/plain"); return }
-  }
-  if !out.start(200, "text/event-stream") { return }
+  var subject = String.new()
+  let at = req.extensions.find("subject")
+  if at >= 0 { subject = req.extensions.vals.at(at).clone() }
+  if !yawl.start_stream(out, req, 200, "text/event-stream") { return }
   if !out.open() || !out.event("ready", subject) { return }
   if out.open() { let _ = out.event("complete", "Report service ready") }
 }
@@ -189,11 +184,11 @@ fn application(secret: String, client_secret: String, stop: view server.Stop, qu
   guarded.get("/protected", protected)
   guarded.get("/report/:pages", report)
   guarded.post("/shutdown", shutdown)
+  guarded.get_stream("/events", events)
   guarded.route_layer(yawl.Layer<Auth>.FromFn(require_token))
   var routes = yawl.router<Auth>()
   routes.post("/authorize", authorize)
   routes.merge(move guarded)
-  routes.get_stream("/events", events)
   routes.layer(yawl.Layer<Auth>.Gzip)
   let limit = Shared.new(yawl.rate_limit(quota, 60000))
   routes.layer(yawl.Layer<Auth>.Rate(limit.clone()))

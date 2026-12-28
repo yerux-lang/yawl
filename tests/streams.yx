@@ -1,0 +1,118 @@
+// The layers that decide who gets in also guard streaming routes: Bearer, rate limits, the project's own functions.
+import yawl
+import testing
+import std.http.server
+import std.io
+import std.net
+
+struct Site {}
+
+fn subject_of(req: view yawl.Request) -> String {
+  match req.subject() {
+    Ok(name) => { return String.from(name) }
+    Err(_) => { return String.from("nobody") }
+  }
+}
+
+fn feed(_site: view Site, req: view yawl.Request, out: mut server.Stream) {
+  if !out.start(200, "text/event-stream") { return }
+  let _ = out.event("who", subject_of(req))
+}
+
+fn who(_site: view Site, token: view String) -> Option<String> {
+  if token.eq("good") { return Some(String.from("ada")) }
+  return None
+}
+
+fn gate(state: view Site, req: mut yawl.Request, next: view yawl.Next<Site>) -> yawl.Response {
+  if req.header("x-pass").is_none() { return yawl.status(403, yawl.text("no pass")) }
+  return next.run(state, req)
+}
+
+fn guarded(layer: yawl.Layer<Site>) -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get_stream("/feed", feed)
+  routes.layer(move layer)
+  return yawl.app(Site {}, move routes)
+}
+
+fn with(line: view String) -> List<String> {
+  var headers = List<String>.new()
+  headers.push(line.clone())
+  return move headers
+}
+
+test "a stream under a Bearer layer asks for the token" {
+  var browser = testing.client(guarded(yawl.Layer<Site>.Bearer(who)))
+  let none = browser.get("/feed")
+  assert(none.status == 401 && !none.body.contains("who"))
+  let wrong = browser.send("GET", "/feed", with("Authorization: Bearer bad"), "")
+  assert(wrong.status == 401 && !wrong.body.contains("who"))
+  let right = browser.send("GET", "/feed", with("Authorization: Bearer good"), "")
+  assert(right.status == 200 && right.body.contains("data: ada"))
+}
+
+test "a stream passes through the rate limit and the project's own layers" {
+  var limited = testing.client(guarded(yawl.Layer<Site>.Rate(Shared.new(yawl.rate_limit(1, 60000)))))
+  assert(limited.get("/feed").status == 200)
+  let over = limited.get("/feed")
+  assert(over.status == 429 && !over.body.contains("who"))
+  var gated = testing.client(guarded(yawl.Layer<Site>.FromFn(gate)))
+  let refused = gated.get("/feed")
+  assert(refused.status == 403 && !refused.body.contains("who"))
+  assert(gated.send("GET", "/feed", with("x-pass: 1"), "").status == 200)
+}
+
+fn headed(_site: view Site, req: view yawl.Request, out: mut server.Stream) {
+  if !yawl.start_stream(out, req, 200, "text/event-stream") { return }
+  let _ = out.event("who", subject_of(req))
+}
+
+fn serving(port: Int, stop: server.Stop) -> Int {
+  var routes = yawl.router<Site>()
+  routes.get_stream("/headed", headed)
+  routes.layer(yawl.Layer<Site>.Bearer(who))
+  routes.layer(yawl.Layer<Site>.SetHeader(String.from("X-Content-Type-Options"), String.from("nosniff")))
+  routes.layer(yawl.Layer<Site>.CatchPanic)
+  return yawl.serve_until(yawl.app(Site {}, move routes), port, server.config(), stop)
+}
+
+fn ask(port: Int, headers: view String) -> String {
+  var text = String.new()
+  let address = match net.address("127.0.0.1", port) { Ok(value) => { move value } Err(_) => { return text } }
+  let stream = match net.connect_timeout(address, 1000) { Ok(value) => { move value } Err(_) => { return text } }
+  let _ = net.set_read_timeout(stream, 1500)
+  if net.write(stream, "GET /headed HTTP/1.1\r\nHost: localhost\r\n{headers}Connection: close\r\n\r\n").is_err() { return text }
+  for _ in 0..10 {
+    match net.read(stream, 4096) {
+      Ok(found) => {
+        if found.is_empty() { break }
+        text.push_str(found)
+      }
+      Err(_) => { break }
+    }
+  }
+  return move text
+}
+
+test "a real server sends the headers of the layers, on the stream and on its refusal" {
+  let stop = server.stop_handle()
+  let port = 38617
+  scope {
+    let theirs = stop.share()
+    let running = spawn move { return serving(port, move theirs) }
+    var refused = String.new()
+    for _ in 0..100 {
+      refused = ask(port, "")
+      if !refused.is_empty() { break }
+      io.sleep_ms(20)
+    }
+    let admitted = ask(port, "Authorization: Bearer good\r\n")
+    stop.request()
+    assert(refused.starts_with("HTTP/1.1 401") && refused.contains("WWW-Authenticate: Bearer"))
+    assert(refused.contains("X-Content-Type-Options: nosniff"))
+    assert(admitted.starts_with("HTTP/1.1 200") && admitted.contains("data: ada"))
+    assert(admitted.contains("X-Content-Type-Options: nosniff"))
+    assert(running.join().unwrap() == 0)
+  }
+}

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Security: streaming routes (`get_stream`) skipped every layer, `Bearer` included. The layers that decide who gets in
+  now wrap them: `Bearer`, `Rate`, `ClientRate`, `KeyRate`, `Validate`, `FromFn`, `SameOrigin`, `CatchPanic` and `When`
+  groups. A callback that also checked the token or counted the quota itself now does it twice: remove its copy.
+- New: `yawl.start_stream(out, req, status, content_type)` starts a stream with the headers of the route's layers.
+
 ## 1.2.0
 
 - `Layer.MapRequest(function)` and `Layer.When(check, layers)`; `Stack.when`, `Stack.append` and `Stack.option`.
