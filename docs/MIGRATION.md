@@ -5,8 +5,7 @@ had its signature changed since 0.1.0; what follows is behaviour that changed on
 
 ## Before anything
 
-Use Yerux 3.5.0 or newer: `Layer.CatchPanic` is built on `std.recover`, which is experimental and older releases do not
-have.
+Use Yerux 3.11.0 or newer: streaming routes need `Stream.add_header` of `std.http.server`.
 
 ## Changes of behaviour
 
@@ -17,6 +16,7 @@ have.
 | 0.7 | `yawl.serve` starts 64 workers, and open streams and WebSockets are limited to 48 | if you need more, use `serve_with` and `App.limit_open` |
 | 0.9.1 | `Layer.SameOrigin` and WebSocket upgrades refuse duplicate or contradictory origin metadata | nothing for a browser |
 | 1.2.1 | the layers that decide who gets in run on streaming routes, and `FromFn` and `SameOrigin` on WebSocket handshakes (security) | remove checks repeated in stream callbacks; name socket origins in `SameOrigin` too |
+| 1.3.0 | needs Yerux 3.11.0; streams send the headers of the layers with a plain `out.start` too | nothing |
 
 ## New enum variants
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0
+
+Requires Yerux 3.11.0 or newer (`Stream.add_header` of `std.http.server`).
+
+- Streaming routes send the headers of their layers (`SetHeader`, `secure_headers()`, CORS, `RequestId`) however the
+  handler starts them: a plain `out.start` sends them too. Before, only `yawl.start_stream` did.
+- A handler adds headers of its own with `out.add_header`; `yawl.start_stream` keeps only the last value of a repeated
+  header, so the handler's value replaces the layer's.
+- A refusal on a stream no longer carries `Content-Length`; the connection closes after it.
+
 ## 1.2.1
 
 Security release: update if you use `get_stream` or `ws`.

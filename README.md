@@ -4,15 +4,15 @@
 
 Yawl is a typed HTTP router over `std.http.server`. It builds its route table once and shares it with workers.
 
-Current version: **1.2.1** ([changes](CHANGELOG.md)).
+Current version: **1.3.0** ([changes](CHANGELOG.md)).
 
 ## Installation
 
-Use Yerux 3.5.0 or newer: the panic boundary needs `std.recover`. Add the pinned release to your manifest and run `yerux lock`.
+Use Yerux 3.11.0 or newer: streaming routes need `Stream.add_header` of `std.http.server`. Add the pinned release to your manifest and run `yerux lock`.
 
 ```toml
 [dependencies]
-yawl = { git = "https://github.com/yerux-lang/yawl.git", tag = "v1.2.1" }
+yawl = { git = "https://github.com/yerux-lang/yawl.git", tag = "v1.3.0" }
 ```
 
 ```yerux
@@ -268,7 +268,7 @@ routes.layer(yawl.Layer<Site>.CatchPanic)
 
 A panic inside it is logged (method, path, request id, message and position) and answered 500; the worker and the
 connection go on. `CatchPanicWith(function)` chooses the answer. It is built on `std.recover`, which is
-**experimental** and needs Yerux 3.5.0 or newer. What it cannot undo:
+**experimental** and needs Yerux 3.11.0 or newer. What it cannot undo:
 
 - a `Locked` or `Mutex` held by the code that panicked stays **poisoned**: every later access panics, so those
   requests answer 500 until the process is restarted (an `RwLock` is not released at all, and they would wait);
@@ -312,7 +312,7 @@ Each open socket or stream occupies one of the server's workers. `yawl.serve` st
 and lets 48 be held (`limit_open`), so that ordinary requests are still answered: one more socket is closed with
 1013, one more stream gets 503. With `serve_with` or your own listener, keep that limit below `workers`. Test with `websocket.connect` against
 `yawl.serve_listener` on port 0, as [examples/chat](examples/chat/) does; the in-process client only sees the
-answer to the handshake. Needs Yerux 2.1.0 or newer.
+answer to the handshake.
 
 ## Coverage against Axum
 
@@ -337,8 +337,9 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 The layers that decide who gets in wrap a streaming route too: `Bearer`, `Rate`, `ClientRate`, `KeyRate`,
 `Validate`, `FromFn`, `SameOrigin`, `CatchPanic` and `When` groups of them. A refusal is answered with its headers
 before the callback runs, and `req.subject()` is the one `Bearer` let in. Layers that change a body, such as
-compression, do not apply. `yawl.start_stream(out, req, 200, "text/event-stream")` sends the headers of `SetHeader`,
-CORS and `RequestId`; a plain `out.start` can not.
+compression, do not apply. The headers of `SetHeader`, CORS and `RequestId` are in place before the callback runs,
+so `out.start` sends them; `yawl.start_stream(out, req, 200, "text/event-stream")` does the same and keeps only the
+last value of a header the callback set again with `out.add_header`. `MapResponse` does not reach a stream.
 
 `yawl.serve_until(app, port, config, stop)` binds to loopback and returns after the shared
 `server.Stop` is requested and active workers have finished their current requests. The auth example exposes an

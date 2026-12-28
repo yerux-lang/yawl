@@ -294,8 +294,6 @@ pub struct Request {
   matched: String,
   /// what a middleware leaves for the handler
   extensions: Map<String, String>,
-  /// in a streaming route, the headers its layers gave the answer: `start_stream` sends them
-  stream_headers: List < (String, String) >,
 }
 
 fn lookup(pairs: view List < (String, String) >, name: view String) -> Option<String> {
@@ -1185,8 +1183,8 @@ impl < S > Router<S> {
 
   /// Register a streaming GET. The layers that decide who gets in wrap it too: `Bearer`, `Rate`, `ClientRate`,
   /// `KeyRate`, `Validate`, `FromFn`, `SameOrigin`, `CatchPanic` and `When` groups of them; a refusal is answered
-  /// before the handler runs. Layers that change a body do not apply. Begin the answer with `start_stream` to send the
-  /// headers of `SetHeader` and the like.
+  /// before the handler runs. The stream carries the headers of `SetHeader`, CORS
+  /// and `RequestId`. Layers that change a body do not apply.
   fn get_stream(mut self, pattern: view String, handler: shared fn(view S, view Request, mut server.Stream)) {
     self.add("GET", pattern, Target<S>.Stream(move handler))
   }
@@ -1824,7 +1822,6 @@ fn request_copy(req: view Request) -> Request {
     query: copy_headers(req.query),
     matched: req.matched.clone(),
     extensions: move extensions,
-    stream_headers: copy_headers(req.stream_headers),
   }
 }
 
@@ -2142,7 +2139,6 @@ fn request_of(raw: view server.Request, query: List < (String, String) >) -> Req
     query: move query,
     matched: String.new(),
     extensions: Map<String, String>.new(),
-    stream_headers: List < (String, String) >.new(),
   }
 }
 
@@ -2242,21 +2238,24 @@ fn identified<S>(table: view Router<S>, id: Int, state: view S, req: mut Request
   return true
 }
 
-// The head of an answer written on a stream, with `headers`, which `Stream.start` has no room for. The test client has
-// no connection and takes only the status and the content type.
-fn write_head(out: mut server.Stream, status: Int, kind: view String, headers: view List < (String, String) >, more: view String) -> Bool {
-  out.status = status
-  out.content_type = kind.clone()
-  if out.conn.is_none() { return true }
-  var head = String.from("HTTP/1.1 {status} {server.reason(status)}\r\nServer: yerux\r\nContent-Type: {one_line(kind)}\r\n")
-  for i in 0..headers.len() {
-    let name = headers.at(i).0.to_lower()
-    if name.eq("content-type") || name.eq("content-length") || name.eq("connection") { continue }
-    head.push_str("{one_line(headers.at(i).0)}: {one_line(headers.at(i).1)}\r\n")
+// of two fields of the same name the later one stays, which is the view's own; cookies and `Vary` may repeat
+fn last_wins(out: mut server.Stream) {
+  var i = 0
+  while i < out.headers.len() {
+    let name = out.headers.at(i).0.to_lower()
+    var later = false
+    if !name.eq("set-cookie") && !name.eq("vary") {
+      for j in i + 1..out.headers.len() {
+        if out.headers.at(j).0.to_lower().eq(name) { later = true }
+      }
+    }
+    if later { let _ = out.headers.remove(i) } else { i = i + 1 }
   }
-  head.push_str(more)
-  head.push_str("Connection: close\r\n\r\n")
-  return out.write(head)
+}
+
+// the fields of a layer's answer, for the head of a stream; the server refuses those it writes itself
+fn carry(out: mut server.Stream, headers: view List < (String, String) >) {
+  for i in 0..headers.len() { let _ = out.add_header(headers.at(i).0, headers.at(i).1) }
 }
 
 // what a layer answered instead of the stream, whole
@@ -2265,13 +2264,15 @@ fn refuse(out: mut server.Stream, answer: view Response) {
   for i in 0..answer.headers.len() {
     if answer.headers.at(i).0.to_lower().eq("content-type") { kind = answer.headers.at(i).1.clone() }
   }
-  if write_head(out, answer.status, kind, answer.headers, "Content-Length: {answer.body.len()}\r\n") { let _ = out.send(answer.body) }
+  carry(out, answer.headers)
+  if out.start(answer.status, kind) { let _ = out.send(answer.body) }
 }
 
-/// `out.start` with the headers the layers of the route gave (`SetHeader`, `RequestId`, CORS..), which `out.start`
-/// alone can not send. Call it instead of `out.start`, once; false when the client has gone.
+/// `out.start`, which sends the headers of the route's layers too, keeping only the last value of a header: use it when
+/// the handler sets one of them again with `out.add_header`. False when the client has gone.
 pub fn start_stream(out: mut server.Stream, req: view Request, status: Int, content_type: view String) -> Bool {
-  return write_head(out, status, content_type, req.stream_headers, "Cache-Control: no-cache\r\n")
+  last_wins(out)
+  return out.start(status, content_type)
 }
 
 /// The limits `serve` uses: 64 workers, since each open stream or WebSocket holds one, and short keep-alive.
@@ -2420,7 +2421,8 @@ impl < S > server.Handler for App<S> {
               refuse(out, verdict)
               return
             }
-            req.stream_headers = copy_headers(verdict.headers)
+            // in the head before the handler runs, so that any way it starts the stream sends them
+            carry(out, verdict.headers)
             if self.held.add(1) >= self.max_held {
               if out.start(503, "text/plain; charset=utf-8") { let _ = out.send("busy") }
             } else {

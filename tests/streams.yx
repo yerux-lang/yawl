@@ -116,3 +116,60 @@ test "a real server sends the headers of the layers, on the stream and on its re
     assert(running.join().unwrap() == 0)
   }
 }
+
+fn framed(_site: view Site, _req: view yawl.Request, out: mut server.Stream) {
+  if !out.start(200, "text/event-stream") { return }
+  let _ = out.event("tick", "0")
+}
+
+fn own(_site: view Site, req: view yawl.Request, out: mut server.Stream) {
+  let _ = out.add_header("x-frame-options", "SAMEORIGIN")
+  if !yawl.start_stream(out, req, 200, "text/event-stream") { return }
+}
+
+fn secured(port: Int, stop: server.Stop) -> Int {
+  var routes = yawl.router<Site>()
+  routes.get_stream("/plain", framed)
+  routes.get_stream("/own", own)
+  routes.wrap(yawl.secure_headers<Site>())
+  return yawl.serve_until(yawl.app(Site {}, move routes), port, server.config(), stop)
+}
+
+fn head_of(port: Int, path: view String) -> String {
+  var text = String.new()
+  let address = match net.address("127.0.0.1", port) { Ok(value) => { move value } Err(_) => { return text } }
+  let stream = match net.connect_timeout(address, 1000) { Ok(value) => { move value } Err(_) => { return text } }
+  let _ = net.set_read_timeout(stream, 1500)
+  if net.write(stream, "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").is_err() { return text }
+  for _ in 0..10 {
+    match net.read(stream, 4096) {
+      Ok(found) => {
+        if found.is_empty() { break }
+        text.push_str(found)
+      }
+      Err(_) => { break }
+    }
+  }
+  return move text
+}
+
+test "a stream started with a plain out.start has the headers of secure_headers" {
+  let stop = server.stop_handle()
+  let port = 38618
+  scope {
+    let theirs = stop.share()
+    let running = spawn move { return secured(port, move theirs) }
+    var plain = String.new()
+    for _ in 0..100 {
+      plain = head_of(port, "/plain")
+      if !plain.is_empty() { break }
+      io.sleep_ms(20)
+    }
+    let changed = head_of(port, "/own")
+    stop.request()
+    assert(plain.contains("X-Content-Type-Options: nosniff") && plain.contains("X-Frame-Options: DENY"))
+    assert(plain.contains("Referrer-Policy: no-referrer") && plain.contains("Cross-Origin-Opener-Policy: same-origin"))
+    assert(changed.contains("x-frame-options: SAMEORIGIN") && !changed.contains("X-Frame-Options: DENY"))
+    assert(running.join().unwrap() == 0)
+  }
+}
