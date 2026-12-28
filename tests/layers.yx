@@ -39,7 +39,7 @@ fn gate(site: view Site, req: mut yawl.Request, next: view yawl.Next<Site>) -> y
 }
 
 fn site() -> yawl.App<Site> {
-  var routes = yawl.router < Site > ()
+  var routes = yawl.router<Site>()
   routes.get("/page", page)
   routes.get("/packed", page)
   routes.route_with(yawl.Layer<Site>.Gzip)
@@ -54,16 +54,16 @@ fn site() -> yawl.App<Site> {
   routes.get("/guarded/:id", who)
   routes.route_with(yawl.Layer<Site>.CatchPanic)
   routes.route_with(yawl.Layer<Site>.FromFn(gate))
-  routes.wrap(yawl.stack < Site > ().with(yawl.Layer<Site>.Cors(yawl.cors("https://app.example"))))
+  routes.wrap(yawl.stack<Site>().with(yawl.Layer<Site>.Cors(yawl.cors("https://app.example"))))
   return yawl.app(Site { name: String.from("ann") }, move routes)
 }
 
 fn credential_site() -> yawl.App<Site> {
-  var routes = yawl.router < Site > ()
+  var routes = yawl.router<Site>()
   routes.get("/page", short)
   routes.post("/form", fields)
   let policy = yawl.cors_with_credentials("https://app.example").unwrap()
-  routes.wrap(yawl.stack < Site > ().with(yawl.Layer<Site>.CorsWithCredentials(move policy)))
+  routes.wrap(yawl.stack<Site>().with(yawl.Layer<Site>.CorsWithCredentials(move policy)))
   return yawl.app(Site { name: String.from("ann") }, move routes)
 }
 

@@ -293,8 +293,7 @@ pub struct Request {
   /// the pattern of the route that matched, "" in the fallback
   matched: String,
   /// what a middleware leaves for the handler
-  extensions: Map<String,
-  String>,
+  extensions: Map<String, String>,
 }
 
 fn lookup(pairs: view List < (String, String) >, name: view String) -> Option<String> {
@@ -1149,7 +1148,7 @@ impl < S > Stack<S> {
 /// `Referrer-Policy: no-referrer` and `Cross-Origin-Opener-Policy: same-origin`. Add `Strict-Transport-Security` with
 /// `Layer.SetHeader` once the site is served over HTTPS, and a `Content-Security-Policy` that fits your pages.
 pub fn secure_headers<S>() -> Stack<S> {
-  return stack < S > ().with(Layer<S>.SetHeader(String.from("X-Content-Type-Options"), String.from("nosniff"))).with(Layer<S>.SetHeader(String.from("X-Frame-Options"), String.from("DENY"))).with(Layer<S>.SetHeader(String.from("Referrer-Policy"), String.from("no-referrer"))).with(Layer<S>.SetHeader(String.from("Cross-Origin-Opener-Policy"), String.from("same-origin")))
+  return stack<S>().with(Layer<S>.SetHeader(String.from("X-Content-Type-Options"), String.from("nosniff"))).with(Layer<S>.SetHeader(String.from("X-Frame-Options"), String.from("DENY"))).with(Layer<S>.SetHeader(String.from("Referrer-Policy"), String.from("no-referrer"))).with(Layer<S>.SetHeader(String.from("Cross-Origin-Opener-Policy"), String.from("same-origin")))
 }
 
 pub struct Entry<S> { method: String, pattern: String, target: Target<S>, layers: List<Int>, doc: Option<Operation> }
@@ -1159,11 +1158,9 @@ pub struct Router<S> {
   layers: List<Layer<S>>,
   /// the layers of the whole router: they also see the requests no route takes
   outer: List<Int>,
-  fallbacks: List<shared fn(view S, mut Request) -> Result<Response,
-  Rejection>>,
+  fallbacks: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
   /// what answers a known path asked with a method it does not have
-  refusals: List<shared fn(view S, mut Request) -> Result<Response,
-  Rejection>>,
+  refusals: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
   /// extra origins for the WebSocket routes
   origins: List<String>,
   /// a routed path that is not written in its canonical form is redirected (308)
@@ -2177,8 +2174,7 @@ fn request_of(raw: view server.Request, query: List < (String, String) >) -> Req
     params: List < (String, String) >.new(),
     query: move query,
     matched: String.new(),
-    extensions: Map<String,
-    String>.new(),
+    extensions: Map<String, String>.new(),
   }
 }
 
