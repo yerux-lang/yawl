@@ -1192,9 +1192,10 @@ impl < S > Router<S> {
   }
 
   /// A WebSocket route (GET `pattern`): `handler` runs while the connection is open, with the request that opened
-  /// it (parameters, query, headers, `subject()`). The `Bearer`, `Rate`, `Validate` and `CatchPanic` layers of the
-  /// route guard the handshake; the other layers apply to answers only. Another site's page is refused with 403 unless
-  /// `allow_socket_origin` names it.
+  /// it (parameters, query, headers, `subject()`). The `Bearer`, rate limit, `Validate`, `FromFn`, `SameOrigin` and
+  /// `CatchPanic` layers of the route guard the handshake; the handler does not see what a `FromFn` changed in the
+  /// request. Another site's page is refused with 403 unless `allow_socket_origin` names it, and `SameOrigin` must
+  /// trust it too.
   fn ws(mut self, pattern: view String, handler: shared fn(view S, view Request, mut websocket.Socket)) {
     self.add("GET", pattern, Target<S>.Socket(move handler))
   }
@@ -1337,11 +1338,10 @@ impl < S > Router<S> {
   }
 
   fn wrap_entry(mut self, at: Int, id: Int) {
-    let guards = is_guard(self.layers, id)
-    let admits = admits_streams(self.layers, id)
+    let admits = admits_held(self.layers, id)
     match self.entries.at(at).target {
       Stream(_) => { if admits { self.entries.at(at).layers.push(id) } }
-      Socket(_) => { if guards { self.entries.at(at).layers.push(id) } }
+      Socket(_) => { if admits { self.entries.at(at).layers.push(id) } }
       _ => { self.entries.at(at).layers.push(id) }
     }
   }
@@ -1394,8 +1394,8 @@ impl < S > Router<S> {
   fn merge(mut self, other: Router<S>) { self.nest("", move other) }
 }
 
-// whether a layer wraps a streaming route: the guards, the project's own functions, and what they read or answer with
-fn admits_streams<S>(layers: view List<Layer<S>>, id: Int) -> Bool {
+// whether a layer wraps a route that holds its connection, a stream or a WebSocket: the guards, the project's own functions, and what they read or answer with
+fn admits_held<S>(layers: view List<Layer<S>>, id: Int) -> Bool {
   match layers.at(id) {
     FromFn(_) => { return true }
     SameOrigin(_) => { return true }
@@ -1407,7 +1407,7 @@ fn admits_streams<S>(layers: view List<Layer<S>>, id: Int) -> Bool {
     MapRequest(_) => { return true }
     Chosen(_, group) => {
       for i in 0..group.len() {
-        if admits_streams(layers, group.at(i)) { return true }
+        if admits_held(layers, group.at(i)) { return true }
       }
       return false
     }
@@ -1415,7 +1415,7 @@ fn admits_streams<S>(layers: view List<Layer<S>>, id: Int) -> Bool {
   }
 }
 
-// whether a layer guards the handshake of a WebSocket route
+// whether a layer only lets a request in or refuses it
 fn is_guard<S>(layers: view List<Layer<S>>, id: Int) -> Bool {
   match layers.at(id) {
     Bearer(_) => { return true }
@@ -1688,7 +1688,10 @@ fn through<S>(table: view Router<S>, state: view S, req: mut Request, rest: view
       return step(table, state, req, rest)
     }
     SameOrigin(trusted) => {
-      if cross_site(req, trusted) { return server.text(403, "cross-site request refused") }
+      // a handshake is a GET, but the page that opens a socket writes to it
+      let reads = req.method.eq("GET") || req.method.eq("HEAD") || req.method.eq("OPTIONS")
+      let socket = rest.entry >= 0 && is_socket(table, rest.entry)
+      if (socket || !reads) && cross_site(req, trusted) { return server.text(403, "cross-site request refused") }
       return step(table, state, req, rest)
     }
     Gzip => {
@@ -1870,8 +1873,15 @@ fn etag_listed(req: view Request, tag: view String) -> Bool {
 }
 
 // Reject conflicting browser metadata. Explicitly trusted origins may opt in to cross-site POSTs.
+fn is_socket<S>(table: view Router<S>, entry: Int) -> Bool {
+  match table.entries.at(entry).target {
+    Socket(_) => { return true }
+    _ => { return false }
+  }
+}
+
+// whether the request says it comes from a page of another site
 fn cross_site(req: view Request, trusted: view List<String>) -> Bool {
-  if req.method.eq("GET") || req.method.eq("HEAD") || req.method.eq("OPTIONS") { return false }
   if count_header(req, "origin") > 1 || count_header(req, "sec-fetch-site") > 1 { return true }
   match req.header("origin") {
     Some(value) => {

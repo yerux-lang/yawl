@@ -68,3 +68,52 @@ test "Validate guards the handshake, and a panic there answers 500" {
   assert(client.send("GET", "/room", handshake(""), "").status == 403)
   assert(client.send("GET", "/room", handshake("X-Fail: 1"), "").status == 500)
 }
+
+fn gate(state: view Site, req: mut yawl.Request, next: view yawl.Next<Site>) -> yawl.Response {
+  if req.header("x-pass").is_none() { return yawl.status(403, yawl.text("no pass")) }
+  return next.run(state, req)
+}
+
+fn under(layer: yawl.Layer<Site>) -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.ws("/room", who)
+  routes.layer(move layer)
+  routes.allow_socket_origin("https://app.example")
+  return yawl.app(Site {}, move routes)
+}
+
+test "a FromFn layer guards the handshake" {
+  let client = testing.client(under(yawl.Layer<Site>.FromFn(gate)))
+  assert(client.send("GET", "/room", handshake(""), "").status == 403)
+  assert(client.send("GET", "/room", handshake("x-pass: 1"), "").status == 101)
+}
+
+test "a FromFn layer of a When group sees what the layers before it set" {
+  var group = List<yawl.Layer<Site>>.new()
+  group.push(yawl.Layer<Site>.SetRequestHeader(String.from("x-pass"), String.from("1")))
+  group.push(yawl.Layer<Site>.FromFn(gate))
+  let client = testing.client(under(yawl.Layer<Site>.When(always, move group)))
+  assert(client.send("GET", "/room", handshake(""), "").status == 101)
+  let closed_again = testing.client(under(yawl.Layer<Site>.When(always, only_gate())))
+  assert(closed_again.send("GET", "/room", handshake(""), "").status == 403)
+}
+
+fn always(site: view Site, req: view yawl.Request) -> Bool { return true }
+
+fn only_gate() -> List<yawl.Layer<Site>> {
+  var group = List<yawl.Layer<Site>>.new()
+  group.push(yawl.Layer<Site>.FromFn(gate))
+  return move group
+}
+
+test "a SameOrigin layer takes the handshake as something a page sends, not as a read" {
+  let client = testing.client(under(yawl.Layer<Site>.SameOrigin(List<String>.new())))
+  assert(client.send("GET", "/room", handshake(""), "").status == 101)
+  assert(client.send("GET", "/room", handshake("Origin: http://localhost"), "").status == 101)
+  assert(client.send("GET", "/room", handshake("Origin: https://app.example"), "").status == 403)
+  assert(client.send("GET", "/room", handshake("Sec-Fetch-Site: cross-site"), "").status == 403)
+  var trusted = List<String>.new()
+  trusted.push(String.from("https://app.example"))
+  let both = testing.client(under(yawl.Layer<Site>.SameOrigin(move trusted)))
+  assert(both.send("GET", "/room", handshake("Origin: https://app.example"), "").status == 101)
+}
