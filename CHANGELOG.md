@@ -1,11 +1,25 @@
 # Changelog
 
-## Unreleased
+## 1.2.1
 
-- Security: streaming routes (`get_stream`) skipped every layer, `Bearer` included. The layers that decide who gets in
-  now wrap them: `Bearer`, `Rate`, `ClientRate`, `KeyRate`, `Validate`, `FromFn`, `SameOrigin`, `CatchPanic` and `When`
-  groups. A callback that also checked the token or counted the quota itself now does it twice: remove its copy.
-- New: `yawl.start_stream(out, req, status, content_type)` starts a stream with the headers of the route's layers.
+Security release: update if you use `get_stream` or `ws`.
+
+- Security: streaming routes (`get_stream`) skipped every layer, `Bearer` included, and WebSocket routes (`ws`)
+  skipped `FromFn` and `SameOrigin`. An application that authenticated or limited requests with one of those served
+  anyone on these routes.
+
+Changes of behaviour:
+
+- `Bearer`, `Rate`, `ClientRate`, `KeyRate`, `Validate`, `FromFn`, `SameOrigin`, `CatchPanic` and `When` groups now
+  run before a streaming callback. Rate limits count streams too. A callback that checked the token or counted the
+  quota itself now does it twice: remove its copy.
+- `FromFn`, `SameOrigin`, `MapRequest` and `SetRequestHeader` now run on a WebSocket handshake. A `FromFn` that
+  answers anything but what `next` returned now refuses the socket; a refused handshake runs the layers twice. The
+  socket handler does not see what these layers changed in the request.
+- `SameOrigin` judges a WebSocket handshake as it judges a `POST`: an origin named by `allow_socket_origin` must be
+  in its list too.
+- New: `yawl.start_stream(out, req, status, content_type)` starts a stream with the headers of the route's layers; a
+  plain `out.start` does not send them.
 
 ## 1.2.0
 

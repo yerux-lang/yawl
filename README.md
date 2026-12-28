@@ -4,7 +4,7 @@
 
 Yawl is a typed HTTP router over `std.http.server`. It builds its route table once and shares it with workers.
 
-Current version: **1.2.0** ([changes](CHANGELOG.md)).
+Current version: **1.2.1** ([changes](CHANGELOG.md)).
 
 ## Installation
 
@@ -12,7 +12,7 @@ Use Yerux 3.5.0 or newer: the panic boundary needs `std.recover`. Add the pinned
 
 ```toml
 [dependencies]
-yawl = { git = "https://github.com/yerux-lang/yawl.git", tag = "v1.2.0" }
+yawl = { git = "https://github.com/yerux-lang/yawl.git", tag = "v1.2.1" }
 ```
 
 ```yerux
@@ -301,8 +301,9 @@ fn echo(site: view Site, req: view yawl.Request, socket: mut websocket.Socket) {
 routes.ws("/echo", echo)                                  // import std.websocket
 ```
 
-The handler gets the request that opened the socket (parameters, query, headers, `subject()`). The `Bearer` and
-`Rate`, `Validate` and `CatchPanic` layers of the route guard the handshake; the others apply to answers only. A page of another site is
+The handler gets the request that opened the socket (parameters, query, headers, `subject()`). The `Bearer`, rate
+limit, `Validate`, `FromFn`, `SameOrigin` and `CatchPanic` layers of the route guard the handshake; what a `FromFn`
+changes in the request does not reach the handler. A page of another site is
 refused with 403 (a browser sends your cookies with its WebSocket); `allow_socket_origin` names the others you
 accept. Browsers cannot set `Authorization` on a WebSocket: for them, check a signed cookie in the handler or a
 token in the first message. A request that is not a handshake gets 426.

@@ -16,6 +16,7 @@ have.
 | 0.2 | `nest` ignores a trailing slash in the prefix | nothing |
 | 0.7 | `yawl.serve` starts 64 workers, and open streams and WebSockets are limited to 48 | if you need more, use `serve_with` and `App.limit_open` |
 | 0.9.1 | `Layer.SameOrigin` and WebSocket upgrades refuse duplicate or contradictory origin metadata | nothing for a browser |
+| 1.2.1 | the layers that decide who gets in run on streaming routes, and `FromFn` and `SameOrigin` on WebSocket handshakes (security) | remove checks repeated in stream callbacks; name socket origins in `SameOrigin` too |
 
 ## New enum variants
 
