@@ -293,7 +293,8 @@ pub struct Request {
   /// the pattern of the route that matched, "" in the fallback
   matched: String,
   /// what a middleware leaves for the handler
-  extensions: Map<String, String>,
+  extensions: Map<String,
+  String>,
 }
 
 fn lookup(pairs: view List < (String, String) >, name: view String) -> Option<String> {
@@ -797,6 +798,26 @@ pub fn cors(origin: view String) -> CorsRules {
   }
 }
 
+/// Exact-origin CORS policy for browser requests that include cookies or other credentials.
+pub struct CorsWithCredentials { rules: CorsRules }
+
+/// Build a credentialed CORS policy. Wildcard, opaque and malformed origins are rejected.
+pub fn cors_with_credentials(origin: view String) -> Result<CorsWithCredentials, String> {
+  if !valid_credential_origin(origin) { return Err(String.from("credentialed CORS requires an exact http(s) origin")) }
+  return Ok(CorsWithCredentials { rules: cors(origin) })
+}
+
+fn valid_credential_origin(origin: view String) -> Bool {
+  if origin.is_empty() || origin.eq("*") || origin.eq("null") || origin.len() > 2048 { return false }
+  if !origin.starts_with("https://") && !origin.starts_with("http://") { return false }
+  let authority_start = if origin.starts_with("https://") { 8 } else { 7 }
+  for i in 0..origin.len() {
+    let b = origin.byte(i)
+    if b <= 32 || b == 127 || b == 47 && i >= authority_start || b == 63 || b == 35 || b == 64 || b == 44 || b == 92 { return false }
+  }
+  return origin.len() > authority_start
+}
+
 struct Window { started_ms: Int, used: Int }
 
 /// A fixed window for rate limiting. Share it to count requests across routes.
@@ -1019,6 +1040,7 @@ pub enum Layer<S> {
   /// 413 for a larger body, in bytes
   BodyLimit(Int),
   Cors(CorsRules),
+  CorsWithCredentials(CorsWithCredentials),
   Rate(Shared<RateLimit>),
   /// 429 for a client address that used up its own quota (see `rate_limit_per_client`)
   ClientRate(Shared<ClientLimits>),
@@ -1127,7 +1149,7 @@ impl < S > Stack<S> {
 /// `Referrer-Policy: no-referrer` and `Cross-Origin-Opener-Policy: same-origin`. Add `Strict-Transport-Security` with
 /// `Layer.SetHeader` once the site is served over HTTPS, and a `Content-Security-Policy` that fits your pages.
 pub fn secure_headers<S>() -> Stack<S> {
-  return stack<S>().with(Layer<S>.SetHeader(String.from("X-Content-Type-Options"), String.from("nosniff"))).with(Layer<S>.SetHeader(String.from("X-Frame-Options"), String.from("DENY"))).with(Layer<S>.SetHeader(String.from("Referrer-Policy"), String.from("no-referrer"))).with(Layer<S>.SetHeader(String.from("Cross-Origin-Opener-Policy"), String.from("same-origin")))
+  return stack < S > ().with(Layer<S>.SetHeader(String.from("X-Content-Type-Options"), String.from("nosniff"))).with(Layer<S>.SetHeader(String.from("X-Frame-Options"), String.from("DENY"))).with(Layer<S>.SetHeader(String.from("Referrer-Policy"), String.from("no-referrer"))).with(Layer<S>.SetHeader(String.from("Cross-Origin-Opener-Policy"), String.from("same-origin")))
 }
 
 pub struct Entry<S> { method: String, pattern: String, target: Target<S>, layers: List<Int>, doc: Option<Operation> }
@@ -1137,9 +1159,11 @@ pub struct Router<S> {
   layers: List<Layer<S>>,
   /// the layers of the whole router: they also see the requests no route takes
   outer: List<Int>,
-  fallbacks: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
+  fallbacks: List<shared fn(view S, mut Request) -> Result<Response,
+  Rejection>>,
   /// what answers a known path asked with a method it does not have
-  refusals: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
+  refusals: List<shared fn(view S, mut Request) -> Result<Response,
+  Rejection>>,
   /// extra origins for the WebSocket routes
   origins: List<String>,
   /// a routed path that is not written in its canonical form is redirected (308)
@@ -1398,6 +1422,7 @@ fn admits_held<S>(layers: view List<Layer<S>>, id: Int) -> Bool {
     FromFn(_) => { return true }
     SameOrigin(_) => { return true }
     Cors(_) => { return true }
+    CorsWithCredentials(_) => { return true }
     RequestId => { return true }
     SetHeader(_, _) => { return true }
     SetRequestHeader(_, _) => { return true }
@@ -1590,6 +1615,11 @@ fn through<S>(table: view Router<S>, state: view S, req: mut Request, rest: view
     Cors(rules) => {
       var answer = step(table, state, req, rest)
       allow(answer, rules, req)
+      return move answer
+    }
+    CorsWithCredentials(policy) => {
+      var answer = step(table, state, req, rest)
+      allow_credentials(answer, policy.rules, req)
       return move answer
     }
     Rate(limit) => {
@@ -1923,6 +1953,15 @@ fn allow(answer: mut Response, rules: view CorsRules, req: view Request) {
   if !origin.is_empty() { server.add_header(answer, "Access-Control-Allow-Origin", origin) }
 }
 
+fn allow_credentials(answer: mut Response, rules: view CorsRules, req: view Request) {
+  server.add_header(answer, "Vary", "Origin")
+  if !permits(req.method, rules.methods) { return }
+  let origin = allowed_origin(rules, req)
+  if origin.is_empty() || origin.eq("*") { return }
+  server.add_header(answer, "Access-Control-Allow-Origin", origin)
+  server.add_header(answer, "Access-Control-Allow-Credentials", "true")
+}
+
 fn permits(value: view String, allowed: view String) -> Bool {
   let tokens = allowed.split(",")
   for i in 0..tokens.len() {
@@ -2138,7 +2177,8 @@ fn request_of(raw: view server.Request, query: List < (String, String) >) -> Req
     params: List < (String, String) >.new(),
     query: move query,
     matched: String.new(),
-    extensions: Map<String, String>.new(),
+    extensions: Map<String,
+    String>.new(),
   }
 }
 
@@ -2198,6 +2238,10 @@ fn preflight_of<S>(table: view Router<S>, id: Int, state: view S, req: view Requ
       server.add_header(answer, "Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
       return Some(move answer)
     }
+    CorsWithCredentials(policy) => {
+      let origin = credential_origin(policy, req)
+      return Some(credentials_preflight(policy, req, origin))
+    }
     Chosen(check, group) => {
       if check(state, req) {
         for i in 0..group.len() {
@@ -2211,6 +2255,43 @@ fn preflight_of<S>(table: view Router<S>, id: Int, state: view S, req: view Requ
     }
     _ => { return None }
   }
+}
+
+fn credentials_preflight(policy: view CorsWithCredentials, req: view Request, origin: view String) -> Response {
+  let method = req.header("access-control-request-method").unwrap_or(String.new())
+  var answer = server.text(403, "CORS preflight denied")
+  if !origin.is_empty() && !origin.eq("*") && permits(method, policy.rules.methods) && credential_headers_permitted(req, policy) {
+    answer = server.empty(204)
+    server.add_header(answer, "Access-Control-Allow-Origin", origin)
+    server.add_header(answer, "Access-Control-Allow-Credentials", "true")
+    server.add_header(answer, "Access-Control-Allow-Methods", policy.rules.methods)
+    server.add_header(answer, "Access-Control-Allow-Headers", policy.rules.headers)
+    server.add_header(answer, "Access-Control-Max-Age", "{policy.rules.max_age_s}")
+  }
+  server.add_header(answer, "Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+  return move answer
+}
+
+fn credential_origin(policy: view CorsWithCredentials, req: view Request) -> String {
+  let origin = match req.header("origin") { Some(value) => { move value } None => { return String.new() } }
+  for i in 0..policy.rules.origins.len() {
+    if policy.rules.origins.at(i).eq(origin) { return move origin }
+  }
+  return String.new()
+}
+
+fn credential_headers_permitted(req: view Request, policy: view CorsWithCredentials) -> Bool {
+  let requested = match req.header("access-control-request-headers") {
+    Some(value) => { move value }
+    None => { return true }
+  }
+  let names = requested.to_lower().split(",")
+  let allowed = policy.rules.headers.to_lower()
+  for i in 0..names.len() {
+    let name = names.at(i).trim()
+    if name.is_empty() || !permits(name, allowed) { return false }
+  }
+  return true
 }
 
 // false when a `Bearer` layer refuses the request; it leaves the subject of one that accepts

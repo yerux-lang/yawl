@@ -39,7 +39,7 @@ fn gate(site: view Site, req: mut yawl.Request, next: view yawl.Next<Site>) -> y
 }
 
 fn site() -> yawl.App<Site> {
-  var routes = yawl.router<Site>()
+  var routes = yawl.router < Site > ()
   routes.get("/page", page)
   routes.get("/packed", page)
   routes.route_with(yawl.Layer<Site>.Gzip)
@@ -54,8 +54,39 @@ fn site() -> yawl.App<Site> {
   routes.get("/guarded/:id", who)
   routes.route_with(yawl.Layer<Site>.CatchPanic)
   routes.route_with(yawl.Layer<Site>.FromFn(gate))
-  routes.wrap(yawl.stack<Site>().with(yawl.Layer<Site>.Cors(yawl.cors("https://app.example"))))
+  routes.wrap(yawl.stack < Site > ().with(yawl.Layer<Site>.Cors(yawl.cors("https://app.example"))))
   return yawl.app(Site { name: String.from("ann") }, move routes)
+}
+
+fn credential_site() -> yawl.App<Site> {
+  var routes = yawl.router < Site > ()
+  routes.get("/page", short)
+  routes.post("/form", fields)
+  let policy = yawl.cors_with_credentials("https://app.example").unwrap()
+  routes.wrap(yawl.stack < Site > ().with(yawl.Layer<Site>.CorsWithCredentials(move policy)))
+  return yawl.app(Site { name: String.from("ann") }, move routes)
+}
+
+test "credentialed CORS echoes only its exact origin" {
+  let client = testing.client(credential_site())
+  let allowed = client.send("GET", "/page", lines("Origin: https://app.example", ""), "")
+  assert_eq(testing.header(allowed, "Access-Control-Allow-Origin"), "https://app.example")
+  assert_eq(testing.header(allowed, "Access-Control-Allow-Credentials"), "true")
+  let denied = client.send("GET", "/page", lines("Origin: https://evil.example", ""), "")
+  assert_eq(testing.header(denied, "Access-Control-Allow-Origin"), "")
+  assert_eq(testing.header(denied, "Access-Control-Allow-Credentials"), "")
+}
+
+test "credentialed CORS validates preflight and rejects wildcard policy" {
+  let client = testing.client(credential_site())
+  let ok = client.send("OPTIONS", "/form", lines("Origin: https://app.example", "Access-Control-Request-Method: POST"), "")
+  assert(ok.status == 204)
+  assert_eq(testing.header(ok, "Access-Control-Allow-Origin"), "https://app.example")
+  assert_eq(testing.header(ok, "Access-Control-Allow-Credentials"), "true")
+  assert(yawl.cors_with_credentials("*").is_err())
+  assert(yawl.cors_with_credentials("null").is_err())
+  assert(yawl.cors_with_credentials("https://").is_err())
+  assert(yawl.cors_with_credentials("https://app.example/path").is_err())
 }
 
 fn lines(first: view String, second: view String) -> List<String> {

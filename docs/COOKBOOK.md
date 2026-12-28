@@ -347,6 +347,10 @@ fn main() { let _ = yawl.serve(application("replace with 32 random bytes or more
 
 ## Calls from a browser: CORS and a rate limit
 
+When the browser must send cookies, replace the `Cors` layer with
+`CorsWithCredentials(yawl.cors_with_credentials("https://app.example")?)`. It accepts only one exact HTTP(S)
+origin; wildcard and opaque origins are rejected.
+
 ```yerux
 import yawl
 import yawl.testing

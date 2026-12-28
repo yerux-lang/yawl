@@ -51,6 +51,7 @@ yawl: Layer.CatchPanicWith(shared fn(view S, view Request, view recover.PanicInf
 yawl: Layer.ClientRate(Shared<ClientLimits>)
 yawl: Layer.Concurrency(Shared<Gate>)
 yawl: Layer.Cors(CorsRules)
+yawl: Layer.CorsWithCredentials(CorsWithCredentials)
 yawl: Layer.Count(Shared<Metrics>)
 yawl: Layer.Decompress(Int)
 yawl: Layer.ETag
@@ -145,6 +146,7 @@ yawl: fn concurrency_limit(maximum: Int) -> Gate
 yawl: fn config() -> server.Config
 yawl: fn cookie(name: view String, value: view String) -> Cookie
 yawl: fn cors(origin: view String) -> CorsRules
+yawl: fn cors_with_credentials(origin: view String) -> Result<CorsWithCredentials, String>
 yawl: fn created(location: view String, value: view json.Value) -> Response
 yawl: fn empty(code: Int) -> Response
 yawl: fn event() -> Event
@@ -183,6 +185,7 @@ yawl: struct App
 yawl: struct ClientLimits
 yawl: struct Cookie
 yawl: struct CorsRules
+yawl: struct CorsWithCredentials
 yawl: struct Event
 yawl: struct Gate
 yawl: struct Metrics

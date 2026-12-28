@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add `CorsWithCredentials` and `cors_with_credentials(origin)` for credentialed browser requests. The policy accepts
+  only an exact HTTP(S) origin and never emits wildcard origin or credential headers for denied requests.
+- Test exact-origin responses, preflights, and rejection of wildcard and opaque origins.
+
 ## 1.3.0
 
 Requires Yerux 3.11.0 or newer (`Stream.add_header` of `std.http.server`).

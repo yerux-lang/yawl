@@ -48,7 +48,7 @@ fn main() {
 | `utoipa` | `r.doc(yawl.operation(..))`, `r.serve_openapi(path, title, version)` |
 | `Rejection`, `(StatusCode, String)` | `Result<yawl.Response, yawl.Rejection>`, `yawl.reject(code, message)`, `reject_json(code, message)`, `reject_with(response)` |
 | `IntoResponse` | the trait `yawl.IntoResponse`; for your errors, write `rejection_from_your_error` and use `?` |
-| `.layer(..)`, `.route_layer(..)` | `r.layer(yawl.Layer<S>.Trace)`, `r.route_layer(..)`: `Trace`, `Timeout(ms)`, `BodyLimit(bytes)`, `Cors(yawl.cors(origin))`, `SameOrigin(origins)`, `SetHeader(n, v)`, `FromFn(f)`, `Rate(Shared.new(yawl.rate_limit(max, window_ms)))`, `ClientRate(Shared.new(yawl.rate_limit_per_client(max, window_ms)))`, `ETag`, `Gzip`, `Decompress(max_bytes)`, `Concurrency(Shared.new(yawl.concurrency_limit(n)))`, `KeyRate(limits, key)`; `r.route_with(..)` wraps only the last route |
+| `.layer(..)`, `.route_layer(..)` | `r.layer(yawl.Layer<S>.Trace)`, `r.route_layer(..)`: `Trace`, `Timeout(ms)`, `BodyLimit(bytes)`, `Cors(yawl.cors(origin))`, `CorsWithCredentials(yawl.cors_with_credentials(origin)?)`, `SameOrigin(origins)`, `SetHeader(n, v)`, `FromFn(f)`, `Rate(Shared.new(yawl.rate_limit(max, window_ms)))`, `ClientRate(Shared.new(yawl.rate_limit_per_client(max, window_ms)))`, `ETag`, `Gzip`, `Decompress(max_bytes)`, `Concurrency(Shared.new(yawl.concurrency_limit(n)))`, `KeyRate(limits, key)`; `r.route_with(..)` wraps only the last route |
 | `middleware::from_fn` | `fn f(state: view S, req: mut yawl.Request, next: view yawl.Next<S>) -> yawl.Response`, then `next.run(state, req)` |
 | `Extension` | `req.extensions` (`Map<String, String>`) |
 | `SetResponseHeader` presets | `r.wrap(yawl.secure_headers<S>())` |
@@ -351,5 +351,10 @@ CORS preflight checks the buffered route selected by the requested method, and v
 and requested header names before permitting it. Buffered 429 responses from the rate layer carry
 `Retry-After` in whole seconds. Wrap the rate layer in CORS if browsers should receive CORS headers on
 those responses. A `Rate` layer counts streaming requests in the same quota.
+
+For browser requests that send cookies, use `CorsWithCredentials(cors_with_credentials("https://app.example")?)`.
+The constructor accepts one exact HTTP or HTTPS origin and rejects `*`, `null`, and malformed values. Successful
+responses and preflights echo that origin and include `Access-Control-Allow-Credentials: true`; the regular `Cors`
+layer remains available for non-credentialed wildcard policies.
 
 See the [security policy](SECURITY.md) for deployment assumptions and private reporting.
