@@ -35,6 +35,7 @@ yawl: Cookie.fn path(self, path: view String) -> Cookie
 yawl: Cookie.fn same_site(self, mode: view String) -> Cookie
 yawl: Cookie.fn script_readable(self) -> Cookie
 yawl: Cookie.fn secure(self) -> Cookie
+yawl: CorsWithCredentials.fn allow_origin(mut self, origin: view String) -> Result<Bool, String>
 yawl: Event.fn comment(self, text: view String) -> Event
 yawl: Event.fn data(self, data: view String) -> Event
 yawl: Event.fn encode(view self) -> String
@@ -131,6 +132,7 @@ yawl: Router.fn serve_dir(mut self, prefix: view String, folder: view String)
 yawl: Router.fn serve_file(mut self, pattern: view String, folder: view String, name: view String)
 yawl: Router.fn serve_metrics(mut self, pattern: view String, counted: Shared<Metrics>)
 yawl: Router.fn serve_openapi(mut self, pattern: view String, title: view String, version: view String)
+yawl: Router.fn trust_proxies(mut self, addresses: view List<String>) -> Result<Bool, String>
 yawl: Router.fn wrap(mut self, layers: Stack<S>)
 yawl: Router.fn wrap_entry(mut self, at: Int, id: Int)
 yawl: Router.fn ws(mut self, pattern: view String, handler: shared fn(view S, view Request, mut websocket.Socket))
@@ -171,6 +173,7 @@ yawl: fn rejection_from_errors(errors: validation.Errors) -> Rejection
 yawl: fn router<S>() -> Router<S>
 yawl: fn secure_headers<S>() -> Stack<S>
 yawl: fn serve<S>(site: App<S>, port: Int) -> Int
+yawl: fn serve_at<S>(site: App<S>, host: view String, port: Int, limits: view server.Config, stop: view server.Stop) -> Int
 yawl: fn serve_listener<S>(listener: view net.TcpListener, site: App<S>, limits: view server.Config, stop: view server.Stop)
 yawl: fn serve_until<S>(site: App<S>, port: Int, limits: view server.Config, stop: view server.Stop) -> Int
 yawl: fn serve_with<S>(site: App<S>, port: Int, limits: server.Config) -> Int

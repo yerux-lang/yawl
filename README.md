@@ -202,6 +202,25 @@ typed.body(req, book)?
 Handlers still call the extractor themselves: Yerux traits cannot declare constructors and a handler value
 cannot capture, so Yawl cannot build arguments from a handler's signature.
 
+## Behind a proxy
+
+Every connection that comes through a proxy has the proxy's address, so `Layer.ClientRate` would give all visitors
+one quota. Name the proxies, as addresses or networks:
+
+```
+var proxies = List<String>.new()
+proxies.push(String.from("127.0.0.1"))
+proxies.push(String.from("10.0.0.0/8"))
+routes.trust_proxies(proxies)?           // on the router given to `yawl.app`
+```
+
+For a connection from one of them, `req.remote_addr()` is the last address of `X-Forwarded-For` that is not itself
+one of them; what comes before it is whatever the client claimed. Name only proxies that add to that header, and no
+network that visitors connect from. A connection from anywhere else keeps its own address, whatever it sends.
+
+`yawl.serve` listens on 127.0.0.1. When the proxy is on another machine, or the application runs in a container,
+`yawl.serve_at(site, "0.0.0.0", 3000, yawl.config(), server.stop_handle())` listens on every address.
+
 ## Performance and TLS
 
 In process, one thread answers about 268 000 plain requests per second; over loopback with 64
@@ -210,8 +229,8 @@ kept connections, about 170 000. Conditions and the other cases are in [benchmar
 Yerux's standard library has no TLS and no HTTP/2, and implementing either here would mean writing a cryptographic
 protocol stack inside a web framework, which nobody should trust without years of review. So Yawl serves HTTP/1.1
 on loopback and expects a reverse proxy (Caddy, nginx) to terminate TLS and speak HTTP/2 to browsers. Behind it,
-mark cookies `.secure()`, add `Strict-Transport-Security` with `Layer.SetHeader`, and remember that `remote_addr()` is
-the proxy's address.
+mark cookies `.secure()`, add `Strict-Transport-Security` with `Layer.SetHeader`, and name the proxy (see Behind a
+proxy).
 
 ## OpenAPI
 
@@ -323,7 +342,7 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 | Routing | methods, `HEAD` for `GET` routes, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir, automatic `OPTIONS`, canonical-path redirect (trailing and doubled slashes) | mounting another service, typed paths |
 | Extractors | path, query (typed and repeated), form, multipart (typed fields and files), JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed), bearer, basic credentials, matched path, request id, connection address, request deadline | automatic injection by handler signature (no reflection), private (encrypted) cookies, raw byte streams |
 | Responses | text, HTML, JSON, NDJSON, status, headers, cookies with attributes (`Secure`, `SameSite`, `__Host-` rules) and their removal, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
-| Middleware | metrics with latency histograms, layer stacks (`append`, `when`, `option`), `FromFn`, `MapRequest`, `MapResponse`, trace, timeout, body limit, CORS, rate limit (global, per client address, per request key), layers for a single route (`route_with`: deadline, quota, body limit, gzip), gzip, `ETag` with 304, secure headers preset, set header, bearer, request id, CSRF protection (`SameOrigin`), concurrency limit with load shedding, request decompression (gzip, bounded), catch-panic (`CatchPanic`), request validation (`Validate`), request header set and propagation, server-side sessions (from `std.http.server`) | preempting a running handler (not in the language: a handler stops itself with `check_deadline`), deflate and brotli (only gzip in the library), retry and buffering (client-side tower layers) |
+| Middleware | metrics with latency histograms, layer stacks (`append`, `when`, `option`), `FromFn`, `MapRequest`, `MapResponse`, trace, timeout, body limit, CORS, rate limit (global, per client address, per request key), layers for a single route (`route_with`: deadline, quota, body limit, gzip), gzip, `ETag` with 304, secure headers preset, set header, bearer, request id, CSRF protection (`SameOrigin`), concurrency limit with load shedding, request decompression (gzip, bounded), catch-panic (`CatchPanic`), request validation (`Validate`), request header set and propagation, client address behind trusted proxies, server-side sessions (from `std.http.server`) | preempting a running handler (not in the language: a handler stops itself with `check_deadline`), deflate and brotli (only gzip in the library), retry and buffering (client-side tower layers) |
 | State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates by projection (`FromRef`): a handler cannot capture one, so it names the part it needs as a trait (see Parts of the state); per-extractor custom rejections |
 | Serving | WebSocket routes, threads, graceful shutdown, in-process test client | TLS and HTTP/2 (use a reverse proxy, see above), Unix sockets, WebSocket subprotocols and extensions |
 | Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat, issue tracker with uploads to disk | SQL database, templates, reverse proxy, OAuth |
@@ -355,6 +374,7 @@ those responses. A `Rate` layer counts streaming requests in the same quota.
 For browser requests that send cookies, use `CorsWithCredentials(cors_with_credentials("https://app.example")?)`.
 The constructor accepts one exact HTTP or HTTPS origin and rejects `*`, `null`, and malformed values. Successful
 responses and preflights echo that origin and include `Access-Control-Allow-Credentials: true`; the regular `Cors`
-layer remains available for non-credentialed wildcard policies.
+layer remains available for non-credentialed wildcard policies. More origins of yours go in one by one, each exact:
+`policy.allow_origin("https://admin.example")?`.
 
 See the [security policy](SECURITY.md) for deployment assumptions and private reporting.

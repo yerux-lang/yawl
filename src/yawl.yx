@@ -357,7 +357,7 @@ impl Request {
   }
 
   /// The IP address of the client end of the connection ("203.0.113.7", "::1"); None in the test client. Behind a
-  /// reverse proxy it is the proxy's address: do not trust `X-Forwarded-For` unless your proxy sets it.
+  /// reverse proxy it is the proxy's address, unless `Router.trust_proxies` names the proxy.
   fn remote_addr(view self) -> Option<String> {
     for i in 0..self.headers.len() {
       if self.headers.at(i).0.eq(":remote-addr") { return Some(self.headers.at(i).1.clone()) }
@@ -806,6 +806,16 @@ pub fn cors_with_credentials(origin: view String) -> Result<CorsWithCredentials,
   return Ok(CorsWithCredentials { rules: cors(origin) })
 }
 
+impl CorsWithCredentials {
+  /// Accepts one more exact origin, as the application and its admin pages on another host. Err, and nothing
+  /// changes, for what `cors_with_credentials` refuses.
+  fn allow_origin(mut self, origin: view String) -> Result<Bool, String> {
+    if !valid_credential_origin(origin) { return Err(String.from("credentialed CORS requires an exact http(s) origin")) }
+    self.rules.origins.push(origin.clone())
+    return Ok(true)
+  }
+}
+
 fn valid_credential_origin(origin: view String) -> Bool {
   if origin.is_empty() || origin.eq("*") || origin.eq("null") || origin.len() > 2048 { return false }
   if !origin.starts_with("https://") && !origin.starts_with("http://") { return false }
@@ -815,6 +825,183 @@ fn valid_credential_origin(origin: view String) -> Bool {
     if b <= 32 || b == 127 || b == 47 && i >= authority_start || b == 63 || b == 35 || b == 64 || b == 44 || b == 92 { return false }
   }
   return origin.len() > authority_start
+}
+
+// ───────────────────────── addresses ─────────────────────────
+
+/// A range of addresses: the first `bits` of `base` (4 bytes, or 16).
+struct Network { base: List<Int>, bits: Int }
+
+derive Clone for Network
+
+fn hex_value(b: Int) -> Int {
+  if b >= 48 && b <= 57 { return b - 48 }
+  if b >= 65 && b <= 70 { return b - 55 }
+  if b >= 97 && b <= 102 { return b - 87 }
+  return -1
+}
+
+fn ipv4_bytes(text: view String) -> Option<List<Int>> {
+  let parts = text.split(".")
+  if parts.len() != 4 { return None }
+  var out = List<Int>.new()
+  for i in 0..parts.len() {
+    let part = String.from(parts.at(i))
+    if part.is_empty() || part.len() > 3 { return None }
+    var n = 0
+    for k in 0..part.len() {
+      let b = part.byte(k)
+      if b < 48 || b > 57 { return None }
+      n = n * 10 + b - 48
+    }
+    if n > 255 { return None }
+    out.push(n)
+  }
+  return Some(move out)
+}
+
+// the 16-bit groups of one side of `::`, a dotted IPv4 tail included
+fn ipv6_groups(text: view String) -> Option<List<Int>> {
+  var out = List<Int>.new()
+  if text.is_empty() { return Some(move out) }
+  let parts = text.split(":")
+  for i in 0..parts.len() {
+    let part = String.from(parts.at(i))
+    if part.contains(".") && i == parts.len() - 1 {
+      let tail = match ipv4_bytes(part) { Some(value) => { move value } None => { return None } }
+      out.push(tail.at(0) * 256 + tail.at(1))
+      out.push(tail.at(2) * 256 + tail.at(3))
+      continue
+    }
+    if part.is_empty() || part.len() > 4 { return None }
+    var n = 0
+    for k in 0..part.len() {
+      let digit = hex_value(part.byte(k))
+      if digit < 0 { return None }
+      n = n * 16 + digit
+    }
+    out.push(n)
+  }
+  return Some(move out)
+}
+
+// The bytes of an address literal: 4 for IPv4 (also written `::ffff:a.b.c.d`), 16 for IPv6.
+fn address_bytes(text: view String) -> Option<List<Int>> {
+  if !text.contains(":") { return ipv4_bytes(text) }
+  let gap = text.find("::")
+  var groups = List<Int>.new()
+  if gap < 0 {
+    groups = match ipv6_groups(text) { Some(value) => { move value } None => { return None } }
+    if groups.len() != 8 { return None }
+  } else {
+    let head = match ipv6_groups(text.slice(0, gap)) { Some(value) => { move value } None => { return None } }
+    let tail = match ipv6_groups(text.slice(gap + 2, text.len())) { Some(value) => { move value } None => { return None } }
+    if head.len() + tail.len() > 7 { return None }
+    for i in 0..head.len() { groups.push(head.at(i)) }
+    for _ in 0..8 - head.len() - tail.len() { groups.push(0) }
+    for i in 0..tail.len() { groups.push(tail.at(i)) }
+  }
+  var out = List<Int>.new()
+  var mapped = groups.at(5) == 65535
+  for i in 0..5 { if groups.at(i) != 0 { mapped = false } }
+  let from = if mapped { 6 } else { 0 }
+  for i in from..8 {
+    out.push(groups.at(i) / 256)
+    out.push(groups.at(i) % 256)
+  }
+  return Some(move out)
+}
+
+fn network(text: view String) -> Option<Network> {
+  let slash = text.find("/")
+  let written = if slash < 0 { text.clone() } else { text.slice(0, slash) }
+  let base = match address_bytes(written) { Some(value) => { move value } None => { return None } }
+  var bits = base.len() * 8
+  if slash >= 0 {
+    let tail = text.slice(slash + 1, text.len())
+    var n = 0
+    if !tail.parse_int(n) || n < 0 || n > bits { return None }
+    bits = n
+  }
+  return Some(Network { base: move base, bits: bits })
+}
+
+fn within(address: view List<Int>, range: view Network) -> Bool {
+  if address.len() != range.base.len() { return false }
+  var left = range.bits
+  for i in 0..address.len() {
+    if left <= 0 { return true }
+    var step = 1
+    for _ in left..8 { step = step * 2 }
+    if address.at(i) / step != range.base.at(i) / step { return false }
+    left = left - 8
+  }
+  return true
+}
+
+fn trusted(text: view String, proxies: view List<Network>) -> Bool {
+  let address = match address_bytes(text) { Some(value) => { move value } None => { return false } }
+  for i in 0..proxies.len() {
+    if within(address, proxies.at(i)) { return true }
+  }
+  return false
+}
+
+// Puts in `:remote-addr` the client a trusted proxy names in `X-Forwarded-For`, read from the right: what is left
+// of the first address no trusted proxy wrote is whatever the client claimed.
+fn forwarded(headers: mut List < (String, String) >, proxies: view List<Network>) {
+  var peer = -1
+  var claimed = List<String>.new()
+  for i in 0..headers.len() {
+    if headers.at(i).0.eq(":remote-addr") { peer = i } else if headers.at(i).0.to_lower().eq("x-forwarded-for") {
+      let parts = headers.at(i).1.split(",")
+      for k in 0..parts.len() { claimed.push(String.from(parts.at(k).trim())) }
+    }
+  }
+  if peer < 0 || !trusted(headers.at(peer).1, proxies) { return }
+  var client = headers.at(peer).1.clone()
+  var at = claimed.len() - 1
+  while at >= 0 {
+    if address_bytes(claimed.at(at)).is_none() { break }
+    client = claimed.at(at).clone()
+    if !trusted(client, proxies) { break }
+    at = at - 1
+  }
+  headers[peer] = (String.from(":remote-addr"), move client)
+}
+
+test "a network holds the addresses that share its first bits" {
+  let proxies = network("10.1.0.0/15").unwrap()
+  assert(within(address_bytes("10.0.255.1").unwrap(), proxies))
+  assert(within(address_bytes("::ffff:10.1.2.3").unwrap(), proxies))
+  assert(!within(address_bytes("10.2.0.0").unwrap(), proxies))
+  assert(!within(address_bytes("::1").unwrap(), proxies))
+  assert(within(address_bytes("0000:0000:0000:0000:0000:0000:0000:0001").unwrap(), network("::1").unwrap()))
+  assert(within(address_bytes("fd12:3456::9").unwrap(), network("fc00::/7").unwrap()))
+  assert(!within(address_bytes("fe80::9").unwrap(), network("fc00::/7").unwrap()))
+  for wrong in ["", "host", "1.2.3", "1.2.3.256", "1.2.3.4/33", "1::2::3", "1:2:3", "::g"] {
+    assert(network(String.from(wrong)).is_none())
+  }
+}
+
+test "the client is the last address a trusted proxy did not write" {
+  var proxies = List<Network>.new()
+  proxies.push(network("10.0.0.0/8").unwrap())
+  assert(seen_as("10.0.0.1", "1.1.1.1, 203.0.113.7, 10.0.0.2", proxies).eq("203.0.113.7"))
+  assert(seen_as("10.0.0.1", "", proxies).eq("10.0.0.1"))
+  assert(seen_as("10.0.0.1", "nonsense", proxies).eq("10.0.0.1"))
+  assert(seen_as("10.0.0.1", "203.0.113.7, nonsense, 10.0.0.2", proxies).eq("10.0.0.2"))
+  assert(seen_as("10.0.0.1", "10.0.0.3, 10.0.0.2", proxies).eq("10.0.0.3"))
+  // an untrusted peer says what it likes
+  assert(seen_as("198.51.100.9", "203.0.113.7", proxies).eq("198.51.100.9"))
+}
+
+fn seen_as(peer: view String, chain: view String, proxies: view List<Network>) -> String {
+  var headers = List < (String, String) >.new()
+  headers.push((String.from("X-Forwarded-For"), chain.clone()))
+  headers.push((String.from(":remote-addr"), peer.clone()))
+  forwarded(headers, proxies)
+  return headers.at(1).1.clone()
 }
 
 struct Window { started_ms: Int, used: Int }
@@ -867,8 +1054,8 @@ test "fixed rate window permits requests again after the deadline" {
 
 const CLIENTS: Int = 10000
 
-/// A fixed window for each client address (the `remote_addr` of the connection). Behind a reverse proxy every request
-/// comes from the proxy: use `Layer.Rate` there, or limit in the proxy. The table holds 10 000 addresses; when it is
+/// A fixed window for each client address (`req.remote_addr()`). Behind a reverse proxy every request comes from the
+/// proxy unless `Router.trust_proxies` names it. The table holds 10 000 addresses; when it is
 /// full of live windows, a new address is refused (429) until some end.
 pub struct ClientLimits { seen: Locked<Map<String, Window>>, maximum: Int, duration_ms: Int }
 
@@ -1167,6 +1354,8 @@ pub struct Router<S> {
   slash: Bool,
   /// `OPTIONS` on a known path is answered 204 with `Allow`
   options: Bool,
+  /// whose `X-Forwarded-For` is believed
+  proxies: List<Network>,
 }
 
 pub fn router<S>() -> Router<S> {
@@ -1174,6 +1363,7 @@ pub fn router<S>() -> Router<S> {
     origins: List<String>.new(),
     slash: false,
     options: false,
+    proxies: List<Network>.new(),
     entries: List<Entry<S>>.new(),
     layers: List<Layer<S>>.new(),
     outer: List<Int>.new(),
@@ -1402,6 +1592,7 @@ impl < S > Router<S> {
       self.fallbacks.push(move handler)
     }
     for i in 0..other.origins.len() { self.origins.push(other.origins.at(i).clone()) }
+    for i in 0..other.proxies.len() { self.proxies.push(other.proxies.at(i).clone()) }
     if other.slash { self.slash = true }
     if other.options { self.options = true }
     while other.refusals.len() > 0 {
@@ -1411,6 +1602,23 @@ impl < S > Router<S> {
   }
 
   fn merge(mut self, other: Router<S>) { self.nest("", move other) }
+
+  /// The reverse proxies in front of the application, as addresses ("127.0.0.1", "::1") or networks ("10.0.0.0/8").
+  /// For a connection from one of them `req.remote_addr()`, and so `Layer.ClientRate`, is the address the proxy
+  /// put in `X-Forwarded-For`: the last one there that is not itself such a proxy. Without this, every visitor
+  /// has the proxy's address. Name only proxies that add to that header. Err, and nothing is added, when an entry
+  /// is neither an address nor a network.
+  fn trust_proxies(mut self, addresses: view List<String>) -> Result<Bool, String> {
+    var found = List<Network>.new()
+    for i in 0..addresses.len() {
+      match network(addresses.at(i)) {
+        Some(one) => { found.push(move one) }
+        None => { return Err("not an address or a network: {addresses.at(i)}") }
+      }
+    }
+    for i in 0..found.len() { self.proxies.push(found.at(i).clone()) }
+    return Ok(true)
+  }
 }
 
 // whether a layer wraps a route that holds its connection, a stream or a WebSocket: the guards, the project's own functions, and what they read or answer with
@@ -2165,8 +2373,8 @@ pub fn app<S>(state: S, routes: Router<S>) -> App<S> {
   return App<S> { state: Shared.new(move state), table: Shared.new(move routes), paths: move paths, held: Atomic<Int>.new(0), max_held: 48 }
 }
 
-fn request_of(raw: view server.Request, query: List < (String, String) >) -> Request {
-  return Request {
+fn request_of(raw: view server.Request, query: List < (String, String) >, proxies: view List<Network>) -> Request {
+  var out = Request {
     method: raw.method.clone(),
     path: raw.path.clone(),
     headers: copy_headers(raw.headers),
@@ -2176,6 +2384,8 @@ fn request_of(raw: view server.Request, query: List < (String, String) >) -> Req
     matched: String.new(),
     extensions: Map<String, String>.new(),
   }
+  if !proxies.is_empty() { forwarded(out.headers, proxies) }
+  return move out
 }
 
 fn set_match(req: mut Request, found: view server.Match, pattern: view String) {
@@ -2371,7 +2581,7 @@ impl < S > App<S> {
       Some(value) => { move value }
       None => { return None }
     }
-    var wanted = request_of(raw, List < (String, String) >.new()).raw()
+    var wanted = request_of(raw, List < (String, String) >.new(), self.table.get().proxies).raw()
     wanted.method = move method
     match self.paths.route(wanted) {
       Found(found) => { return Some(found.id) }
@@ -2425,7 +2635,7 @@ impl < S > server.Handler for App<S> {
           Socket(_) => {}
           _ => { return false }
         }
-        var req = request_of(raw, move query)
+        var req = request_of(raw, move query, self.table.get().proxies)
         set_match(req, found, self.table.get().entries.at(found.id).pattern)
         if !allowed_socket(self.table.get(), req) { return false }
         // anything but 101 is answered again by `handle`, with the refusal of the layer
@@ -2443,7 +2653,7 @@ impl < S > server.Handler for App<S> {
     }
     match self.paths.route(raw) {
       Found(found) => {
-        var req = request_of(raw, move query)
+        var req = request_of(raw, move query, self.table.get().proxies)
         set_match(req, found, self.table.get().entries.at(found.id).pattern)
         if !self.identify(req, found.id) { return }
         match self.table.get().entries.at(found.id).target {
@@ -2487,7 +2697,7 @@ impl < S > server.Handler for App<S> {
     match self.paths.route(raw) {
       Found(found) => {
         let entry = self.table.get().entries.at(found.id)
-        var req = request_of(raw, move query)
+        var req = request_of(raw, move query, self.table.get().proxies)
         set_match(req, found, entry.pattern)
         match entry.target {
           Stream(handler) => {
@@ -2519,7 +2729,7 @@ impl < S > server.Handler for App<S> {
       Ok(pairs) => { move pairs }
       Err(problem) => { return server.text(400, problem) }
     }
-    var req = request_of(raw, move query)
+    var req = request_of(raw, move query, self.table.get().proxies)
     match self.asked_about(raw) {
       Some(entry) => {
         match preflight(self.table.get(), self.state.get(), entry, req) {
@@ -2564,15 +2774,25 @@ pub fn serve_with<S>(site: App<S>, port: Int, limits: server.Config) -> Int {
 
 /// Stop accepting when a worker requests shutdown; wait for active workers before returning.
 pub fn serve_until<S>(site: App<S>, port: Int, limits: view server.Config, stop: view server.Stop) -> Int {
-  let address = match net.address("127.0.0.1", port) {
+  return serve_at(move site, "127.0.0.1", port, limits, stop)
+}
+
+/// As `serve_until`, on the address `host`: "0.0.0.0" accepts connections from other machines, as a container
+/// needs. There is no TLS: put a proxy that has it in front of anything reachable from outside, and name it with
+/// `Router.trust_proxies`.
+pub fn serve_at<S>(site: App<S>, host: view String, port: Int, limits: view server.Config, stop: view server.Stop) -> Int {
+  if host.contains("/") || address_bytes(host).is_none() { print("not an IPv4 or IPv6 address: {host}"); return 2 }
+  var address = match net.address("127.0.0.1", port) {
     Ok(value) => { move value }
     Err(_) => { print("bad port"); return 2 }
   }
+  // `net.address` takes only a literal of the program; the listener parses what is put here
+  address.ip = host.clone()
   let listener = match net.listen(address) {
     Ok(value) => { move value }
     Err(problem) => { print(problem.message); return 1 }
   }
-  print("listening on http://127.0.0.1:{port}")
+  print("listening on http://{host}:{port}")
   serve_listener(listener, move site, limits, stop)
   return 0
 }

@@ -1,0 +1,103 @@
+// Behind a reverse proxy, over real connections from 127.0.0.1: the client's address, its own rate limit, the
+// origins of credentialed CORS and the address served on.
+import yawl
+import testing
+import std.http.server
+import std.net
+
+struct Site {}
+
+fn peer(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text(req.remote_addr().unwrap_or("none")))
+}
+
+fn site(proxy: view String) -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get("/peer", peer)
+  routes.route_layer(yawl.Layer<Site>.ClientRate(Shared.new(yawl.rate_limit_per_client(1, 60000))))
+  if !proxy.is_empty() {
+    var named = List<String>.new()
+    named.push(proxy.clone())
+    let added = routes.trust_proxies(named).unwrap()
+  }
+  return yawl.app(Site {}, move routes)
+}
+
+// the status and the body of the answer to one request on a connection of its own
+fn ask(port: Int, forwarded: view String) -> String {
+  let stream = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  let sent = net.write(stream, "GET /peer HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: {forwarded}\r\nConnection: close\r\n\r\n").unwrap()
+  var answer = String.new()
+  while true {
+    let chunk = net.read(stream, 4096).unwrap()
+    if chunk.is_empty() { break }
+    answer.push_str(chunk)
+  }
+  return "{answer.slice(9, 12)} {answer.slice(answer.find("\r\n\r\n") + 4, answer.len())}"
+}
+
+// what two clients and then the first again are answered
+fn three(proxy: view String) -> String {
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  let limits = yawl.config()
+  var seen = String.new()
+  scope {
+    let served = site(proxy)
+    let theirs = stop.share()
+    let serving = spawn move || { yawl.serve_listener(listener, move served, limits, theirs) }
+    seen = "{ask(port, "203.0.113.7")}; {ask(port, "203.0.113.8")}; {ask(port, "203.0.113.7")}"
+    stop.request()
+  }
+  return move seen
+}
+
+test "behind a trusted proxy each client is itself" {
+  assert(three("127.0.0.1").eq("200 203.0.113.7; 200 203.0.113.8; 429 request rate exceeded"))
+}
+
+test "a header from anyone else changes nothing" {
+  assert(three("").eq("200 127.0.0.1; 429 request rate exceeded; 429 request rate exceeded"))
+  assert(three("10.0.0.1").eq("200 127.0.0.1; 429 request rate exceeded; 429 request rate exceeded"))
+}
+
+test "a proxy list with a mistake adds nothing" {
+  var routes = yawl.router<Site>()
+  var named = List<String>.new()
+  named.push(String.from("127.0.0.1"))
+  named.push(String.from("my-proxy"))
+  assert(routes.trust_proxies(named).is_err())
+}
+
+fn allowed(client: view testing.Client<Site>, method: view String, origin: view String) -> String {
+  var headers = List<String>.new()
+  headers.push("Origin: {origin}")
+  headers.push(String.from("Access-Control-Request-Method: GET"))
+  return testing.header(client.send(method, "/peer", headers, ""), "Access-Control-Allow-Origin")
+}
+
+test "credentialed CORS answers each of its origins with that origin" {
+  var policy = yawl.cors_with_credentials("https://app.example").unwrap()
+  assert(policy.allow_origin("*").is_err())
+  assert(policy.allow_origin("https://admin.example").is_ok())
+  var routes = yawl.router<Site>()
+  routes.get("/peer", peer)
+  routes.layer(yawl.Layer<Site>.CorsWithCredentials(move policy))
+  let client = testing.client(yawl.app(Site {}, move routes))
+  for method in ["GET", "OPTIONS"] {
+    let how = String.from(method)
+    assert(allowed(client, how, "https://app.example").eq("https://app.example"))
+    assert(allowed(client, how, "https://admin.example").eq("https://admin.example"))
+    assert(allowed(client, how, "https://other.example").is_empty())
+  }
+}
+
+fn refused(host: view String) -> Int {
+  return yawl.serve_at(site(""), host, 0, yawl.config(), server.stop_handle())
+}
+
+test "only an address is served on" {
+  assert(refused("localhost") == 2)
+  assert(refused("0.0.0.0/0") == 2)
+}

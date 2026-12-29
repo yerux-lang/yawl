@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `Router.trust_proxies(addresses)`: behind a reverse proxy, `req.remote_addr()` and `Layer.ClientRate` see the
+  client named in `X-Forwarded-For` by a proxy you trust (addresses or networks), instead of the proxy.
+- `CorsWithCredentials.allow_origin(origin)`: more than one exact origin for credentialed requests.
+- `yawl.serve_at(app, host, port, config, stop)`: serve on another address, as "0.0.0.0" in a container.
+
 - Add `CorsWithCredentials` and `cors_with_credentials(origin)` for credentialed browser requests. The policy accepts
   only an exact HTTP(S) origin and never emits wildcard origin or credential headers for denied requests.
 - Test exact-origin responses, preflights, and rejection of wildcard and opaque origins.

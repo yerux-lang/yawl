@@ -28,3 +28,6 @@ application owns its business authorization and any access to shared storage.
   extractor parses data only. Handlers own schema validation and field-level authorization.
 - Use trusted paths for general redirect helpers and read-only roots for static assets. Configure
   CORS narrowly. Rate limits in a process do not replace proxy limits.
+- `Router.trust_proxies` believes `X-Forwarded-For` from the addresses named. Name only proxies that add to it, and
+  no network a client can connect from: otherwise clients choose the address the rate limits count.
+- `serve_at` with "0.0.0.0" or "::" is reachable from other machines, without TLS: restrict who can connect.
