@@ -235,6 +235,31 @@ typed.body(req, book)?
 Handlers still call the extractor themselves: Yerux traits cannot declare constructors and a handler value
 cannot capture, so Yawl cannot build arguments from a handler's signature.
 
+## SQL database
+
+`import yawl.database` keeps data in an SQLite file through `std.sqlite`. Only a program that imports it needs
+`libsqlite3.so.0`.
+
+```
+let db = database.open("data/app.db")?
+var steps = List<String>.new()          // one statement per schema version; add at the end, never change one
+steps.push(String.from("CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL UNIQUE)"))
+database.migrate(db, steps)?            // the missing ones, in one transaction
+
+fn add(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var args = sqlite.args()
+  args.add(sqlite.text(req.query_param("title").unwrap_or(String.new())))
+  let id = site.db.insert("INSERT INTO books (title) VALUES (?)", args)?
+  return Ok(yawl.status(201, yawl.text("{id}")))
+}
+```
+
+`Database` holds no connection, so it goes in the state and every worker uses it. `execute`, `insert` and `query`
+open one for the call; `transaction(work)` commits on `Ok` and rolls back on `Err` (inside it, `database.run` and
+`database.ask`). A failed statement answers by itself: 409 for a constraint, 503 when another writer held the file
+for 5 seconds, otherwise 500 with the reason printed and not sent. `database.records(rows)` is a JSON array of
+objects. A call blocks its worker while it runs. See [examples/library](examples/library/).
+
 ## Behind a proxy
 
 Every connection that comes through a proxy has the proxy's address, so `Layer.ClientRate` would give all visitors
@@ -374,11 +399,12 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 |---|---|---|
 | Routing | methods, `HEAD` for `GET` routes, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir, automatic `OPTIONS`, canonical-path redirect (trailing and doubled slashes) | mounting another service, typed paths |
 | Extractors | path, query (typed and repeated), form, multipart (typed fields and files), JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed), bearer, basic credentials, matched path, request id, connection address, request deadline | automatic injection by handler signature (no reflection), private (encrypted) cookies, raw byte streams |
-| Responses | text, HTML, JSON, NDJSON, status, headers, cookies with attributes (`Secure`, `SameSite`, `__Host-` rules) and their removal, redirects (303/307/308), download, SSE | streaming file bodies, custom stream headers, protobuf |
+| Responses | text, HTML, JSON, NDJSON, status, headers, cookies with attributes (`Secure`, `SameSite`, `__Host-` rules) and their removal, redirects (303/307/308), download, SSE, streamed files with ranges, headers on streams | protobuf |
 | Middleware | metrics with latency histograms, layer stacks (`append`, `when`, `option`), `FromFn`, `MapRequest`, `MapResponse`, trace, timeout, body limit, CORS, rate limit (global, per client address, per request key), layers for a single route (`route_with`: deadline, quota, body limit, gzip), gzip, `ETag` with 304, secure headers preset, set header, bearer, request id, CSRF protection (`SameOrigin`), concurrency limit with load shedding, request decompression (gzip, bounded), catch-panic (`CatchPanic`), request validation (`Validate`), request header set and propagation, client address behind trusted proxies, server-side sessions (from `std.http.server`) | preempting a running handler (not in the language: a handler stops itself with `check_deadline`), deflate and brotli (only gzip in the library), retry and buffering (client-side tower layers) |
 | State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates by projection (`FromRef`): a handler cannot capture one, so it names the part it needs as a trait (see Parts of the state); per-extractor custom rejections |
+| Data | SQLite (`yawl.database`): migrations, bound parameters, transactions, errors as 409/503/500, rows as JSON | database servers (no client in the library), connection pool |
 | Serving | WebSocket routes, threads, graceful shutdown, in-process test client | TLS and HTTP/2 (use a reverse proxy, see above), Unix sockets, WebSocket subprotocols and extensions |
-| Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat, issue tracker with uploads to disk | SQL database, templates, reverse proxy, OAuth |
+| Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat, issue tracker with uploads to disk, SQL library | templates, reverse proxy, OAuth |
 | Docs | this reference, getting started, cookbook, benchmarks, API stability, migration | per-topic guides |
 
 ## Streaming and shutdown

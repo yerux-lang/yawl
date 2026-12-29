@@ -15,5 +15,7 @@ jobs:
           curl --fail --silent --show-error --location https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh -o "$RUNNER_TEMP/yerux-install.sh"
           sh "$RUNNER_TEMP/yerux-install.sh" --prefix "$RUNNER_TEMP/yerux"
           printf '%s\n' "$RUNNER_TEMP/yerux/bin" >> "$GITHUB_PATH"
+      - name: Install the SQLite library for the optional database module
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-0
       - name: Test the package and examples
         run: bash check.sh

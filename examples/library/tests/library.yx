@@ -1,0 +1,26 @@
+import library
+import yawl.testing
+import std.env
+import std.fs
+import std.text
+
+test "a book is lent only while a copy is left" {
+  let dir = "{env.temp_dir()}/library-test-{env.pid()}"
+  let _ = fs.remove_dir_all(dir)
+  assert(fs.create_dir(dir).is_ok())
+  let client = testing.client(library.application("{dir}/library.db").unwrap())
+  let none = List<String>.new()
+  var typed = List<String>.new()
+  typed.push(String.from("Content-Type: application/json"))
+  let book = "{{\"title\": \"Solaris\", \"copies\": 1}}"
+  assert(client.send("POST", "/books", typed, book).status == 201)
+  assert(client.send("POST", "/books", typed, book).status == 409)
+  assert(client.send("POST", "/books/9/loans?reader=ana", none, "").status == 409)
+  assert(client.send("POST", "/books/1/loans", none, "").status == 422)
+  assert(client.send("POST", "/books/1/loans?reader=ana", none, "").status == 201)
+  assert(client.send("POST", "/books/1/loans?reader=eva", none, "").status == 409)
+  let loans = client.get("/loans").body.clone()
+  assert(text.contains(loans, "ana") && !text.contains(loans, "eva"))
+  assert(text.contains(client.get("/books").body, "\"copies\":0"))
+  let _ = fs.remove_dir_all(dir)
+}

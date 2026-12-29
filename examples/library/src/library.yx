@@ -1,0 +1,70 @@
+// Books and loans in an SQLite file: migrations, bound parameters, constraints and a transaction.
+import yawl
+import yawl.database
+import std.json
+import std.sqlite
+
+pub struct Library { db: database.Database }
+
+fn schema() -> List<String> {
+  var steps = List<String>.new()
+  steps.push(String.from("CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL UNIQUE, copies INTEGER NOT NULL)"))
+  steps.push(String.from("CREATE TABLE loans (id INTEGER PRIMARY KEY, book INTEGER NOT NULL REFERENCES books(id), reader TEXT NOT NULL)"))
+  return move steps
+}
+
+fn list(site: view Library, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let rows = site.db.query("SELECT id, title, copies FROM books ORDER BY id", sqlite.args())?
+  return Ok(yawl.json_response(database.records(rows)))
+}
+
+fn add(site: view Library, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let body = req.json_body()?
+  let title = json.get_str(body, "title").unwrap_or(String.new())
+  let copies = json.get_int(body, "copies").unwrap_or(0)
+  if title.is_empty() || copies < 0 { return Err(yawl.reject(422, "title and copies are required")) }
+  var args = sqlite.args()
+  args.add(sqlite.text(title))
+  args.add(sqlite.int(copies))
+  let id = site.db.insert("INSERT INTO books (title, copies) VALUES (?, ?)", args)?
+  return Ok(yawl.status(201, yawl.text("{id}")))
+}
+
+// the copy is counted out and the loan written together, or neither
+fn lend(site: view Library, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let book = req.param_int("id")?
+  let reader = req.query_param("reader").unwrap_or(String.new())
+  if reader.is_empty() { return Err(yawl.reject(422, "reader is required")) }
+  let loan = site.db.transaction(move |connection: mut sqlite.Database| -> Result<Int, yawl.Rejection> {
+    var which = sqlite.args()
+    which.add(sqlite.int(book))
+    var entry = sqlite.args()
+    entry.add(sqlite.int(book))
+    entry.add(sqlite.text(reader))
+    // the foreign key refuses a book that does not exist
+    let _ = database.run(connection, "INSERT INTO loans (book, reader) VALUES (?, ?)", entry)?
+    let made = connection.last_insert_id()
+    if database.run(connection, "UPDATE books SET copies = copies - 1 WHERE id = ? AND copies > 0", which)? == 0 {
+      return Err(yawl.reject(409, "no copy left"))
+    }
+    return Ok(made)
+  })?
+  return Ok(yawl.status(201, yawl.text("{loan}")))
+}
+
+fn loans(site: view Library, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let rows = site.db.query("SELECT id, book, reader FROM loans ORDER BY id", sqlite.args())?
+  return Ok(yawl.json_response(database.records(rows)))
+}
+
+/// The application on the database in `file`, brought up to date.
+pub fn application(file: view String) -> Result<yawl.App<Library>, String> {
+  let db = database.open(file)?
+  let _ = database.migrate(db, schema())?
+  var routes = yawl.router<Library>()
+  routes.get("/books", list)
+  routes.post("/books", add)
+  routes.post("/books/:id/loans", lend)
+  routes.get("/loans", loans)
+  return Ok(yawl.app(Library { db: move db }, move routes))
+}

@@ -1,0 +1,18 @@
+// `yerux run` adds a book and lends it, in process, on a throwaway database.
+import library
+import yawl.testing
+import std.env
+import std.fs
+
+fn main() {
+  let dir = "{env.temp_dir()}/library-{env.pid()}"
+  fs.create_dir_all(dir).unwrap()
+  let client = testing.client(library.application("{dir}/library.db").unwrap())
+  var typed = List<String>.new()
+  typed.push(String.from("Content-Type: application/json"))
+  let added = client.send("POST", "/books", typed, "{{\"title\": \"Solaris\", \"copies\": 1}}")
+  let lent = client.send("POST", "/books/1/loans?reader=ana", List<String>.new(), "")
+  print("add {added.status}, lend {lent.status}")
+  print(client.get("/books").body)
+  let _ = fs.remove_dir_all(dir)
+}

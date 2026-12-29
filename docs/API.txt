@@ -1,3 +1,15 @@
+database: Database.fn connect(view self) -> Result<sqlite.Database, yawl.Rejection>
+database: Database.fn execute(view self, text: view String, args: view sqlite.Args) -> Result<Int, yawl.Rejection>
+database: Database.fn insert(view self, text: view String, args: view sqlite.Args) -> Result<Int, yawl.Rejection>
+database: Database.fn query(view self, text: view String, args: view sqlite.Args) -> Result<sqlite.Rows, yawl.Rejection>
+database: Database.fn transaction<T>(view self, work: view fn(mut sqlite.Database) -> Result<T, yawl.Rejection>) -> Result<T, yawl.Rejection>
+database: fn ask(connection: mut sqlite.Database, text: view String, args: view sqlite.Args) -> Result<sqlite.Rows, yawl.Rejection>
+database: fn migrate(database: view Database, steps: view List<String>) -> Result<Int, String>
+database: fn open(path: view String) -> Result<Database, String>
+database: fn records(rows: view sqlite.Rows) -> json.Value
+database: fn rejection(problem: view sqlite.Error) -> yawl.Rejection
+database: fn run(connection: mut sqlite.Database, text: view String, args: view sqlite.Args) -> Result<Int, yawl.Rejection>
+database: struct Database
 testing: Client.fn cookie_line(view self) -> String
 testing: Client.fn delete(view self, target: view String) -> server.Response
 testing: Client.fn get(view self, target: view String) -> server.Response

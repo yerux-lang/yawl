@@ -1,0 +1,158 @@
+// Optional SQL on `std.sqlite`: an SQLite file in the state of the application. Only a program that imports this
+// module needs libsqlite3.so.0. Values go in as bound parameters (`sqlite.args()`); never build SQL from input.
+import std.sqlite
+import std.json
+import yawl
+
+/// An SQLite file. It holds no connection, so it can sit in the state that every worker reads: each call opens one,
+/// does its work and closes it, and SQLite's file locks keep the writers in order.
+pub struct Database { path: String }
+
+derive Clone for Database
+
+/// Opens or creates the file `path` (not ":memory:", which each call would find empty) and sets it to write-ahead
+/// logging, so that readers do not wait for a writer.
+pub fn open(path: view String) -> Result<Database, String> {
+  if path.is_empty() || path.eq(":memory:") { return Err("the database needs a file") }
+  var connection = match sqlite.open(path) {
+    Ok(opened) => { move opened }
+    Err(problem) => { return Err("cannot open {path}: {problem}") }
+  }
+  match connection.query("PRAGMA journal_mode = WAL") {
+    Ok(_) => {}
+    Err(problem) => { return Err("cannot open {path}: {problem}") }
+  }
+  return Ok(Database { path: path.clone() })
+}
+
+/// What a client is told when a statement fails: 409 when a constraint of the schema refused it (a repeated unique
+/// value, a missing reference), 503 when another writer held the file for too long, and otherwise 500, with the
+/// reason printed for you and not sent.
+pub fn rejection(problem: view sqlite.Error) -> yawl.Rejection {
+  match problem.kind {
+    Constraint => { return yawl.reject(409, "the data conflicts with what is stored") }
+    Busy => { return yawl.reject(503, "the database is busy, try again") }
+    _ => {
+      print("database: {problem}")
+      return yawl.reject(500, "internal error")
+    }
+  }
+}
+
+/// Runs one statement on an open connection, inside `Database.transaction`; the number of rows changed.
+pub fn run(connection: mut sqlite.Database, text: view String, args: view sqlite.Args) -> Result<Int, yawl.Rejection> {
+  match connection.execute_with(text, args) {
+    Ok(changed) => { return Ok(changed) }
+    Err(problem) => { return Err(rejection(problem)) }
+  }
+}
+
+/// Runs one query on an open connection, inside `Database.transaction`.
+pub fn ask(connection: mut sqlite.Database, text: view String, args: view sqlite.Args) -> Result<sqlite.Rows, yawl.Rejection> {
+  match connection.query_with(text, args) {
+    Ok(rows) => { return Ok(move rows) }
+    Err(problem) => { return Err(rejection(problem)) }
+  }
+}
+
+impl Database {
+  /// A connection of its own, with foreign keys enforced, for prepared statements. It closes when dropped.
+  fn connect(view self) -> Result<sqlite.Database, yawl.Rejection> {
+    var connection = match sqlite.open(self.path) {
+      Ok(opened) => { move opened }
+      Err(problem) => { return Err(rejection(problem)) }
+    }
+    let none = sqlite.args()
+    let _ = run(connection, "PRAGMA foreign_keys = ON", none)?
+    return Ok(move connection)
+  }
+
+  /// One statement; the number of rows changed.
+  fn execute(view self, text: view String, args: view sqlite.Args) -> Result<Int, yawl.Rejection> {
+    var connection = self.connect()?
+    return run(connection, text, args)
+  }
+
+  /// One `INSERT`; the row id it made.
+  fn insert(view self, text: view String, args: view sqlite.Args) -> Result<Int, yawl.Rejection> {
+    var connection = self.connect()?
+    let _ = run(connection, text, args)?
+    return Ok(connection.last_insert_id())
+  }
+
+  /// One query, read whole.
+  fn query(view self, text: view String, args: view sqlite.Args) -> Result<sqlite.Rows, yawl.Rejection> {
+    var connection = self.connect()?
+    return ask(connection, text, args)
+  }
+
+  /// Runs `work` as one transaction: it commits when `work` gives Ok and is rolled back otherwise. The write lock
+  /// is taken at the start, so what `work` reads cannot change before it writes. A panic inside `work` that
+  /// `CatchPanic` recovers leaves the lock held until the process restarts.
+  fn transaction<T>(view self, work: view fn(mut sqlite.Database) -> Result<T, yawl.Rejection>) -> Result<T, yawl.Rejection> {
+    var connection = self.connect()?
+    return inside(connection, work)
+  }
+}
+
+// a connection dropped with a transaction open rolls it back
+fn inside<T>(connection: mut sqlite.Database, work: view fn(mut sqlite.Database) -> Result<T, yawl.Rejection>) -> Result<T, yawl.Rejection> {
+  let none = sqlite.args()
+  let _ = run(connection, "BEGIN IMMEDIATE", none)?
+  let value = work(connection)?
+  let _ = run(connection, "COMMIT", none)?
+  return Ok(move value)
+}
+
+/// Brings the schema up to date: `steps` is one statement for each version, in order, and the file records how many
+/// ran (`PRAGMA user_version`). Those still missing run in one transaction, all or none. Gives how many ran. Add
+/// steps at the end; never change one that ran. Err, and nothing runs, for a file that is ahead of `steps`.
+pub fn migrate(database: view Database, steps: view List<String>) -> Result<Int, String> {
+  var connection = match sqlite.open(database.path) {
+    Ok(opened) => { move opened }
+    Err(problem) => { return Err("cannot open {database.path}: {problem}") }
+  }
+  // the lock first, so that two processes starting together do not both run a step
+  apply(connection, "BEGIN IMMEDIATE")?
+  let version = match connection.query("PRAGMA user_version") {
+    Ok(rows) => { rows.get_int(0, 0) }
+    Err(problem) => { return Err("cannot read the schema version: {problem}") }
+  }
+  if version > steps.len() { return Err("the database is at version {version}, this program knows {steps.len()}") }
+  for i in version..steps.len() {
+    match connection.execute(steps.at(i)) {
+      Ok(_) => {}
+      Err(problem) => { return Err("migration {i + 1}: {problem}") }
+    }
+  }
+  apply(connection, "PRAGMA user_version = {steps.len()}")?
+  apply(connection, "COMMIT")?
+  return Ok(steps.len() - version)
+}
+
+fn apply(connection: mut sqlite.Database, text: view String) -> Result<Int, String> {
+  match connection.execute(text) {
+    Ok(changed) => { return Ok(changed) }
+    Err(problem) => { return Err("{problem}") }
+  }
+}
+
+/// The rows as a JSON array of objects named by their columns. A blob goes in as text.
+pub fn records(rows: view sqlite.Rows) -> json.Value {
+  var out = List<json.Value>.new()
+  for i in 0..rows.len() {
+    var one = json.record()
+    for j in 0..rows.column_count() {
+      let name = rows.column_name(j)
+      match rows.value(i, j) {
+        Null => { one.put(name, json.Value.Null) }
+        Int(n) => { one.put_int(name, n) }
+        Float(x) => { one.put_float(name, x) }
+        Text(s) => { one.put_str(name, s) }
+        Blob(b) => { one.put_str(name, b) }
+      }
+    }
+    out.push(one.value())
+  }
+  return json.Value.Arr(move out)
+}

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `import yawl.database`: an SQLite file in the state of the application, with migrations, transactions, errors as
+  409, 503 or 500, and rows as JSON; example `examples/library`. Only programs that import it need `libsqlite3.so.0`.
+
 ## 1.4.0
 
 Requires Yerux 3.13.0 or newer.

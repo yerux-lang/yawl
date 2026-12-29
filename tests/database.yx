@@ -1,0 +1,133 @@
+import yawl
+import database
+import testing
+import std.env
+import std.fs
+import std.json
+import std.sqlite
+
+fn folder(name: view String) -> String {
+  let dir = "{env.temp_dir()}/yawl-database-{env.pid()}-{name}"
+  let _ = fs.remove_dir_all(dir)
+  if fs.create_dir(dir).is_err() { panic("cannot create {dir}") }
+  return move dir
+}
+
+fn one(first: view String) -> List<String> {
+  var steps = List<String>.new()
+  steps.push(first.clone())
+  return move steps
+}
+
+fn opened(dir: view String) -> database.Database {
+  let db = database.open("{dir}/app.db").unwrap()
+  var steps = one("CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)")
+  steps.push(String.from("CREATE TABLE books (id INTEGER PRIMARY KEY, author INTEGER NOT NULL REFERENCES authors(id))"))
+  assert(database.migrate(db, steps).unwrap() == 2)
+  return move db
+}
+
+fn named(name: view String) -> sqlite.Args {
+  var args = sqlite.args()
+  args.add(sqlite.text(name))
+  return move args
+}
+
+fn count(db: view database.Database) -> Int {
+  match db.query("SELECT count(*) FROM authors", sqlite.args()) {
+    Ok(rows) => { return rows.get_int(0, 0) }
+    Err(_) => { return -1 }
+  }
+}
+
+struct Site { db: database.Database, sql: String }
+
+fn attempt(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let _ = site.db.execute(site.sql, sqlite.args())?
+  return Ok(yawl.no_content())
+}
+
+fn status_of(db: view database.Database, text: view String) -> (Int, String) {
+  var routes = yawl.router<Site>()
+  routes.post("/", attempt)
+  let client = testing.client(yawl.app(Site { db: db.clone(), sql: text.clone() }, move routes))
+  let answer = client.send("POST", "/", List<String>.new(), "")
+  return (answer.status, answer.body.clone())
+}
+
+test "constraints answer 409 and other failures 500 without the reason" {
+  let dir = folder("errors")
+  let db = opened(dir)
+  assert(db.insert("INSERT INTO authors (name) VALUES (?)", named("Lem")).is_ok())
+  let (repeated, _) = status_of(db, "INSERT INTO authors (name) VALUES ('Lem')")
+  assert(repeated == 409)
+  // foreign keys are enforced on every connection
+  let (orphan, _) = status_of(db, "INSERT INTO books (author) VALUES (99)")
+  assert(orphan == 409)
+  let (broken, body) = status_of(db, "SELECT * FROM secrets")
+  assert(broken == 500)
+  assert(body.eq("internal error"))
+  let _ = fs.remove_dir_all(dir)
+}
+
+test "a writer that holds the file too long answers 503" {
+  let dir = folder("busy")
+  let db = opened(dir)
+  var holder = db.connect().ok().unwrap()
+  assert(holder.execute("BEGIN IMMEDIATE").is_ok())
+  // waits the 5 seconds of the busy timeout
+  let (status, _) = status_of(db, "INSERT INTO authors (name) VALUES ('Dick')")
+  assert(status == 503)
+  let _ = fs.remove_dir_all(dir)
+}
+
+test "a transaction commits on Ok and leaves nothing on Err" {
+  let dir = folder("transaction")
+  let db = opened(dir)
+  let failed = db.transaction(move |connection: mut sqlite.Database| -> Result<Int, yawl.Rejection> {
+    let _ = database.run(connection, "INSERT INTO authors (name) VALUES ('Lem')", sqlite.args())?
+    return Err(yawl.reject(409, "no"))
+  })
+  assert(failed.is_err())
+  assert(count(db) == 0)
+  let kept = db.transaction(move |connection: mut sqlite.Database| -> Result<Int, yawl.Rejection> {
+    let _ = database.run(connection, "INSERT INTO authors (name) VALUES ('Lem')", sqlite.args())?
+    let rows = database.ask(connection, "SELECT count(*) FROM authors", sqlite.args())?
+    return Ok(rows.get_int(0, 0))
+  })
+  assert(kept.ok().unwrap() == 1)
+  assert(count(db) == 1)
+  let _ = fs.remove_dir_all(dir)
+}
+
+test "migrations run once, all or none, and not on a newer file" {
+  let dir = folder("migrate")
+  let db = database.open("{dir}/app.db").unwrap()
+  var steps = one("CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT)")
+  steps.push(String.from("CREATE TABLE nonsense ("))
+  assert(database.migrate(db, steps).is_err())
+  assert(count(db) == -1)
+  steps.set(1, String.from("INSERT INTO authors (name) VALUES ('Lem')"))
+  assert(database.migrate(db, steps).unwrap() == 2)
+  assert(database.migrate(db, steps).unwrap() == 0)
+  assert(count(db) == 1)
+  steps.push(String.from("INSERT INTO authors (name) VALUES ('Dick')"))
+  assert(database.migrate(db, steps).unwrap() == 1)
+  assert(count(db) == 2)
+  assert(database.migrate(db, one("SELECT 1")).is_err())
+  let _ = fs.remove_dir_all(dir)
+}
+
+test "rows become JSON objects and bad files are refused" {
+  let dir = folder("json")
+  let db = database.open("{dir}/app.db").unwrap()
+  let rows = db.query("SELECT 7 AS id, 'Lem' AS name, NULL AS died, 1.5 AS score", sqlite.args())
+  let text = json.to_string(database.records(rows.ok().unwrap()))
+  assert(text.eq("[{{\"id\":7,\"name\":\"Lem\",\"died\":null,\"score\":1.5}}]"))
+  assert(database.open("").is_err())
+  assert(database.open(":memory:").is_err())
+  assert(database.open("{dir}/missing/app.db").is_err())
+  assert(fs.write("{dir}/text", "not a database, only words, long enough to be a header of nothing").is_ok())
+  assert(database.open("{dir}/text").is_err())
+  let _ = fs.remove_dir_all(dir)
+}
