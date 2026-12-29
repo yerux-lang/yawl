@@ -14,6 +14,8 @@
 import std.base64
 import std.compress
 import std.crypto
+import std.fs
+import std.path
 import std.hash
 import std.http.server
 import std.io
@@ -334,6 +336,34 @@ impl Request {
     return None
   }
 
+  /// The file that holds the body when it was too large for memory (`server.Config.spool_bodies`), None when it
+  /// is in `body`. The server removes it when the request is over.
+  fn body_file(view self) -> Option<String> {
+    for i in 0..self.headers.len() {
+      if self.headers.at(i).0.eq(":body-file") { return Some(self.headers.at(i).1.clone()) }
+    }
+    return None
+  }
+
+  /// The length of the body in bytes, in memory or in a file.
+  fn body_size(view self) -> Int {
+    if self.body_file().is_some() {
+      var size = 0
+      for i in 0..self.headers.len() {
+        if self.headers.at(i).0.eq(":body-length") && self.headers.at(i).1.parse_int(size) { return size }
+      }
+    }
+    return self.body.len()
+  }
+
+  // the extractors read `body`: one that went to a file is too large for them
+  fn in_memory(view self) -> Result<Bool, Rejection> {
+    if self.body_file().is_some() {
+      return Err(reject(413, "request body too large for this route: it was stored in a file"))
+    }
+    return Ok(true)
+  }
+
   fn content_type(view self) -> String {
     match self.header("content-type") {
       Some(value) => { return value.to_lower() }
@@ -469,6 +499,7 @@ impl Request {
 
   /// The body as JSON: 415 without the content type, 400 when it does not parse.
   fn json_body(view self) -> Result<json.Value, Rejection> {
+    self.in_memory()?
     if !media_type(self.content_type()).eq("application/json") {
       return Err(reject(415, "Expected request with `Content-Type: application/json`"))
     }
@@ -527,6 +558,7 @@ impl Request {
       for i in 0..self.query.len() { copy.push((self.query.at(i).0.clone(), self.query.at(i).1.clone())) }
       return Ok(move copy)
     }
+    self.in_memory()?
     if !media_type(self.content_type()).eq("application/x-www-form-urlencoded") {
       return Err(reject(415, "Form requests must have `Content-Type: application/x-www-form-urlencoded`"))
     }
@@ -537,6 +569,7 @@ impl Request {
   }
 
   fn multipart(view self) -> Result<List<server.Part>, Rejection> {
+    self.in_memory()?
     if !media_type(self.content_type()).eq("multipart/form-data") {
       return Err(reject(415, "Expected request with `Content-Type: multipart/form-data`"))
     }
@@ -778,6 +811,8 @@ pub enum Target<S> {
   Dir(String),
   /// one file: its folder and name
   File(String, String),
+  /// what `serve_files` registers: the folder and the largest file sent
+  Files(String, Int),
   Stream(shared fn(view S, view Request, mut server.Stream)),
   /// the handler of another entry: how `any` answers several methods with one function
   Alias(Int),
@@ -1474,6 +1509,15 @@ impl < S > Router<S> {
     self.add("GET", "{prefix}/*file", Target<S>.Dir(folder.clone()))
   }
 
+  /// `GET prefix/..` sends the files of `folder` in pieces, so that their size does not take memory: with
+  /// `Content-Length`, `ETag` and 304, and `Range` requests (206 and 416); 404 and the rules of paths as `serve_dir`,
+  /// and 413 for a file of more than `max_bytes`. As a stream, a download holds a worker (`App.limit_open`) and only
+  /// the layers that decide who gets in wrap it (see `get_stream`). Do not point it at a folder that people you do
+  /// not trust can write to.
+  fn serve_files(mut self, prefix: view String, folder: view String, max_bytes: Int) {
+    self.add("GET", "{prefix}/*file", Target<S>.Files(folder.clone(), max_bytes))
+  }
+
   /// `GET pattern` answers with the file `name` of `folder`.
   fn serve_file(mut self, pattern: view String, folder: view String, name: view String) {
     self.add("GET", pattern, Target<S>.File(folder.clone(), name.clone()))
@@ -1550,6 +1594,7 @@ impl < S > Router<S> {
     let admits = admits_held(self.layers, id)
     match self.entries.at(at).target {
       Stream(_) => { if admits { self.entries.at(at).layers.push(id) } }
+      Files(_, _) => { if admits { self.entries.at(at).layers.push(id) } }
       Socket(_) => { if admits { self.entries.at(at).layers.push(id) } }
       _ => { self.entries.at(at).layers.push(id) }
     }
@@ -1725,6 +1770,13 @@ fn copy_headers(headers: view List < (String, String) >) -> List < (String, Stri
   return move out
 }
 
+// `stream` asks the layers this way; a request that got here by `handle` is not a stream
+fn admitted(req: mut Request) -> Response {
+  if !req.extensions.contains("stream_asked") { return server.empty(405) }
+  req.extensions.insert(String.from("stream_admitted"), String.from("1"))
+  return server.empty(200)
+}
+
 // the end of the chain: the handler of the route, or the fallback
 fn arrive<S>(table: view Router<S>, state: view S, req: mut Request, entry: Int) -> Response {
   if entry == -2 {
@@ -1762,12 +1814,8 @@ fn arrive<S>(table: view Router<S>, state: view S, req: mut Request, entry: Int)
         _ => { return server.empty(404) }
       }
     }
-    Stream(_) => {
-      // `stream` asks the layers this way; a request that got here by `handle` is not a stream
-      if !req.extensions.contains("stream_asked") { return server.empty(405) }
-      req.extensions.insert(String.from("stream_admitted"), String.from("1"))
-      return server.empty(200)
-    }
+    Stream(_) => { return admitted(req) }
+    Files(_, _) => { return admitted(req) }
     Dir(folder) => {
       let file = match lookup(req.params, "file") { Some(value) => { move value } None => { String.new() } }
       return server.static_file(req.raw(), folder, file)
@@ -1814,7 +1862,7 @@ fn through<S>(table: view Router<S>, state: view S, req: mut Request, rest: view
       return move answer
     }
     BodyLimit(bytes) => {
-      if req.body.len() > bytes { return server.text(413, "length limit exceeded") }
+      if req.body_size() > bytes { return server.text(413, "length limit exceeded") }
       return step(table, state, req, rest)
     }
     Cors(rules) => {
@@ -1889,6 +1937,7 @@ fn through<S>(table: view Router<S>, state: view S, req: mut Request, rest: view
       if count > 1 || !(coding.eq("gzip") || coding.eq("x-gzip")) {
         return server.text(415, "unsupported Content-Encoding")
       }
+      if req.body_file().is_some() { return server.text(413, "compressed body too large") }
       if req.body.is_empty() { return server.text(400, "empty gzip body") }
       // the last four bytes say how big the plain body is: refuse a bomb before inflating it
       if req.body.len() >= 18 && req.body.byte(0) == 31 && req.body.byte(1) == 139 {
@@ -2320,6 +2369,7 @@ pub fn openapi<S>(table: view Router<S>, title: view String, version: view Strin
     match table.entries.at(i).target {
       Dir(_) => { continue }
       File(_, _) => { continue }
+      Files(_, _) => { continue }
       Spec(_, _) => { continue }
       Counters(_) => { continue }
       Socket(_) => { continue }
@@ -2562,6 +2612,158 @@ pub fn start_stream(out: mut server.Stream, req: view Request, status: Int, cont
   return out.start(status, content_type)
 }
 
+fn plain(out: mut server.Stream, status: Int, message: view String) {
+  if out.start(status, "text/plain; charset=utf-8") { let _ = out.send(message) }
+}
+
+fn busy(out: mut server.Stream) { plain(out, 503, "busy") }
+
+// ───────────────────────── files sent in pieces ─────────────────────────
+
+// The file `relative` names under `root`, or None, by the rules of `server.static_file`: a relative path of plain
+// names (no `..`, no name starting with a dot) with no symbolic link on the way; a directory is its `index.html`.
+fn file_under(root: view String, relative: view String) -> Option<String> {
+  if relative.starts_with("/") || relative.contains("\\") { return None }
+  var file = String.from(root)
+  let segments = relative.split("/")
+  for i in 0..segments.len() {
+    let segment = segments.at(i)
+    if segment.is_empty() {
+      if i + 1 < segments.len() { return None }
+      continue
+    }
+    if segment.starts_with(".") { return None }
+    for k in 0..segment.len() { if segment.byte(k) == 0 { return None } }
+    let next = path.join(file, segment)
+    // on Windows a segment that names a drive ("D:x") would replace the whole path
+    if !next.starts_with(file) { return None }
+    file = move next
+    if fs.is_symlink(file) { return None }
+  }
+  if fs.is_dir(file) {
+    file = path.join(file, "index.html")
+    if fs.is_symlink(file) { return None }
+  }
+  if !fs.is_file(file) { return None }
+  return Some(move file)
+}
+
+// The bytes `first..=last` that a `Range` header asks of a file of `size` bytes. None for no range, several of them or
+// one that does not parse: the whole file is the answer. `first > last` for a range outside the file (416).
+fn byte_range(value: view String, size: Int) -> Option < (Int, Int) > {
+  if !value.starts_with("bytes=") || value.contains(",") { return None }
+  let dash = value.find("-")
+  if dash < 0 { return None }
+  let low = String.from(value.slice(6, dash).trim())
+  let high = String.from(value.slice(dash + 1, value.len()).trim())
+  var first = 0
+  var last = size - 1
+  if low.is_empty() {
+    // the last N bytes
+    var count = 0
+    if !high.parse_int(count) || count < 0 { return None }
+    if count == 0 { return Some((1, 0)) }
+    if count < size { first = size - count }
+  } else {
+    if !low.parse_int(first) || first < 0 { return None }
+    if !high.is_empty() {
+      var end = 0
+      if !high.parse_int(end) || end < first { return None }
+      if end < last { last = end }
+    }
+  }
+  if first >= size { return Some((1, 0)) }
+  return Some((first, last))
+}
+
+const FILE_PIECE: Int = 65536
+
+/// Answer a streaming route with the file at `path`, read and sent in pieces: `Content-Length`, a type by extension,
+/// `ETag` (304 for `If-None-Match`), `Range` (206, 416 and `If-Range`) and `nosniff`; only the head for HEAD. 404
+/// when it is not a regular file, 413 for more than `max_bytes`. `path` is followed as it is: build it from your own
+/// data, never from what the client sent (`Router.serve_files` does that part). False when nothing or not all of it
+/// could be sent; a client sees a cut download because of the `Content-Length`. Headers added before this call (a
+/// `Content-Disposition` for a download) go with it.
+pub fn send_file(out: mut server.Stream, req: view Request, path: view String, max_bytes: Int) -> Bool {
+  if !fs.is_file(path) {
+    plain(out, 404, "no such file")
+    return false
+  }
+  let info = match fs.metadata(path) {
+    Ok(found) => { move found }
+    Err(_) => {
+      plain(out, 404, "no such file")
+      return false
+    }
+  }
+  if info.size > max_bytes {
+    plain(out, 413, "file too large")
+    return false
+  }
+  var file = match fs.open(path) {
+    Ok(found) => { move found }
+    Err(_) => {
+      plain(out, 404, "no such file")
+      return false
+    }
+  }
+  let size = info.size
+  let tag = "\"{size}-{info.modified_ns}\""
+  let kind = server.content_type(path)
+  let _ = out.add_header("ETag", tag)
+  if etag_listed(req, tag) { return out.start(304, kind) }
+  let _ = out.add_header("Accept-Ranges", "bytes")
+  let _ = out.add_header("X-Content-Type-Options", "nosniff")
+  var status = 200
+  var first = 0
+  var count = size
+  match req.header("range") {
+    Some(value) => {
+      let current = match req.header("if-range") { Some(seen) => { seen.eq(tag) } None => { true } }
+      if current && req.method.eq("GET") {
+        match byte_range(value, size) {
+          Some(range) => {
+            if range.0 > range.1 {
+              let _ = out.add_header("Content-Range", "bytes */{size}")
+              plain(out, 416, "range not satisfiable")
+              return false
+            }
+            status = 206
+            first = range.0
+            count = range.1 - range.0 + 1
+            let _ = out.add_header("Content-Range", "bytes {range.0}-{range.1}/{size}")
+          }
+          None => {}
+        }
+      }
+    }
+    None => {}
+  }
+  if first > 0 && file.seek(first).is_err() {
+    plain(out, 500, "the file cannot be read")
+    return false
+  }
+  // `add_header` leaves this field to the server, which does not know the length of a stream
+  out.headers.push((String.from("Content-Length"), "{count}"))
+  if !start_stream(out, req, status, kind) { return false }
+  if req.method.eq("HEAD") { return true }
+  var buffer = List<UInt8>.new()
+  var left = count
+  while left > 0 && out.open() {
+    let want = if left < FILE_PIECE { left } else { FILE_PIECE }
+    match file.read_bytes(want) {
+      Ok(found) => { buffer = move found }
+      Err(_) => { return false }
+    }
+    if buffer.len() == 0 { return false }
+    var piece = String.new()
+    for i in 0..buffer.len() { piece.push_byte(buffer[i].to_int()) }
+    if !out.send(piece) { return false }
+    left = left - buffer.len()
+  }
+  return left == 0
+}
+
 /// The limits `serve` uses: 64 workers, since each open stream or WebSocket holds one, and short keep-alive.
 pub fn config() -> server.Config {
   var limits = server.config()
@@ -2623,6 +2825,21 @@ impl < S > App<S> {
   }
 }
 
+impl < S > App<S> {
+  // the layers first: one that refuses answers instead of the handler. The headers of those that let the request in
+  // go to the head before the handler runs, so that any way it starts the stream sends them
+  fn enter(view self, req: mut Request, entry: Int, out: mut server.Stream) -> Bool {
+    req.extensions.insert(String.from("stream_asked"), String.from("1"))
+    let verdict = self.run(req, entry)
+    if !req.extensions.contains("stream_admitted") || verdict.status != 200 {
+      refuse(out, verdict)
+      return false
+    }
+    carry(out, verdict.headers)
+    return true
+  }
+}
+
 impl < S > server.Handler for App<S> {
   fn upgrades(view self, raw: view server.Request) -> Bool {
     let query = match server.query_pairs(raw) {
@@ -2673,11 +2890,13 @@ impl < S > server.Handler for App<S> {
   }
 
   fn streams(view self, raw: view server.Request) -> Bool {
-    if !raw.method.eq("GET") { return false }
+    if !raw.method.eq("GET") && !raw.method.eq("HEAD") { return false }
     match self.paths.route(raw) {
       Found(found) => {
         match self.table.get().entries.at(found.id).target {
-          Stream(_) => { return true }
+          Stream(_) => { return raw.method.eq("GET") }
+          // with `redirect_slashes`, `handle` answers the other spellings of a path
+          Files(_, _) => { return !self.table.get().slash || self.canonical_path(raw).is_none() }
           _ => {}
         }
       }
@@ -2701,19 +2920,24 @@ impl < S > server.Handler for App<S> {
         set_match(req, found, entry.pattern)
         match entry.target {
           Stream(handler) => {
-            // the layers first: one that refuses answers instead of the handler
-            req.extensions.insert(String.from("stream_asked"), String.from("1"))
-            let verdict = self.run(req, found.id)
-            if !req.extensions.contains("stream_admitted") || verdict.status != 200 {
-              refuse(out, verdict)
-              return
-            }
-            // in the head before the handler runs, so that any way it starts the stream sends them
-            carry(out, verdict.headers)
+            if !self.enter(req, found.id, out) { return }
             if self.held.add(1) >= self.max_held {
-              if out.start(503, "text/plain; charset=utf-8") { let _ = out.send("busy") }
+              busy(out)
             } else {
               handler(self.state.get(), req, out)
+            }
+            let before = self.held.add(-1)
+          }
+          Files(folder, max_bytes) => {
+            if !self.enter(req, found.id, out) { return }
+            if self.held.add(1) >= self.max_held {
+              busy(out)
+            } else {
+              let name = match lookup(req.params, "file") { Some(value) => { move value } None => { String.new() } }
+              match file_under(folder, name) {
+                Some(file) => { let _ = send_file(out, req, file, max_bytes) }
+                None => { plain(out, 404, "no such file") }
+              }
             }
             let before = self.held.add(-1)
           }

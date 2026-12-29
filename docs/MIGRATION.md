@@ -5,7 +5,7 @@ had its signature changed since 0.1.0; what follows is behaviour that changed on
 
 ## Before anything
 
-Use Yerux 3.11.0 or newer: streaming routes need `Stream.add_header` of `std.http.server`.
+Use Yerux 3.13.0 or newer: large files need `Config.spool_bodies` of `std.http.server`.
 
 ## Changes of behaviour
 

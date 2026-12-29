@@ -8,7 +8,7 @@ Current version: **1.3.0** ([changes](CHANGELOG.md)).
 
 ## Installation
 
-Use Yerux 3.11.0 or newer: streaming routes need `Stream.add_header` of `std.http.server`. Add the pinned release to your manifest and run `yerux lock`.
+Use Yerux 3.13.0 or newer: large files need `Config.spool_bodies` of `std.http.server`. Add the pinned release to your manifest and run `yerux lock`.
 
 ```toml
 [dependencies]
@@ -165,8 +165,8 @@ routes.get("/books", list<Site>)
 ## Uploads and server-sent events
 
 `let form = req.multipart_form()?` separates text fields from files: `Upload.from_form(form.fields)?` types the
-fields and `form.file("cover")?` gives the file (422 without it). The whole body is in memory, bounded by the
-body limit.
+fields and `form.file("cover")?` gives the file (422 without it). Here the whole body is in memory, bounded by the
+body limit; for large files see the next section.
 
 ```
 fn ticks(site: view Site, req: view yawl.Request, out: mut server.Stream) {
@@ -177,6 +177,39 @@ fn ticks(site: view Site, req: view yawl.Request, out: mut server.Stream) {
 ```
 
 `req.last_event_id()` is where a reconnecting browser left off.
+
+## Large files
+
+Neither direction holds the file in memory. To receive, give the server a folder for large bodies and a larger limit
+for the route, and take the files with `yawl.upload`:
+
+```
+var limits = yawl.config()
+limits.spool_bodies("data/incoming", 65536)          // bodies over 64 KiB go to disk as they arrive
+limits.limit_body("POST", "/videos", 209715200)
+let _ = yawl.serve_with(yawl.app(site, move router), 3000, move limits)
+
+fn publish(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var bounds = upload.limits()
+  bounds.file_bytes = 209715200
+  var form = upload.receive(req, "data/incoming", bounds)?
+  let video = form.file("video")?
+  form.keep(video, "data/videos/{new_name()}")?       // a name of yours, not `form.files.at(video).filename`
+  return Ok(yawl.no_content())
+}
+```
+
+`upload.receive` reads a `multipart/form-data` body piece by piece; the temporary files are removed with the form
+unless `keep` moved them. `Limits` bounds each file (64 MiB), their number (10), the text fields (100) and their
+bytes (1 MiB). `upload.save_body(req, path)` keeps a body of any other type. On a route whose body went to disk,
+`req.body` is empty: `json_body`, `form` and `multipart_form` answer 413, and `Layer.BodyLimit` counts the real
+size.
+
+To serve, `router.serve_files("/videos", "data/videos", 1073741824)` sends the files of a folder in pieces, with
+`Content-Length`, `ETag`, `Range` and a size limit; `yawl.send_file(out, req, path, max_bytes)` does it from a
+`get_stream` handler that chooses the file itself. A download holds a worker while it lasts, counts against
+`App.limit_open` like any stream, and only the layers that decide who gets in wrap it. A shutdown cuts downloads in
+progress; the client sees it because of the length.
 
 ## Nested JSON
 

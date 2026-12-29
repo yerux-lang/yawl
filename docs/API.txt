@@ -25,7 +25,17 @@ typed: fn nested_list<T: FromJson + Clone>(fields: mut Fields, name: view String
 typed: fn value<T: FromJson>(source: json.Value, into: mut T) -> Result<Bool, yawl.Rejection>
 typed: struct Fields
 typed: trait FromJson
+upload: Form.fn field(view self, name: view String) -> Option<String>
+upload: Form.fn file(view self, name: view String) -> Result<Int, yawl.Rejection>
+upload: Form.fn keep(mut self, index: Int, target: view String) -> Result<Bool, yawl.Rejection>
+upload: fn limits() -> Limits
+upload: fn receive(req: view yawl.Request, dir: view String, bounds: view Limits) -> Result<Form, yawl.Rejection>
+upload: fn save_body(req: view yawl.Request, target: view String) -> Result<Int, yawl.Rejection>
+upload: struct File
+upload: struct Form
+upload: struct Limits
 yawl: App.fn canonical_path(view self, raw: view server.Request) -> Option<String>
+yawl: App.fn enter(view self, req: mut Request, entry: Int, out: mut server.Stream) -> Bool
 yawl: App.fn limit_open(mut self, count: Int)
 yawl: ClientLimits.fn retry_after(view self, client: view String) -> Int
 yawl: ClientLimits.fn retry_after_at(view self, client: view String, now: Int) -> Int
@@ -84,12 +94,15 @@ yawl: RateLimit.fn allow(view self) -> Bool
 yawl: RateLimit.fn retry_after(view self) -> Int
 yawl: Request.fn basic_auth(view self) -> Result < (String, String), Rejection >
 yawl: Request.fn bearer(view self) -> Result<String, Rejection>
+yawl: Request.fn body_file(view self) -> Option<String>
+yawl: Request.fn body_size(view self) -> Int
 yawl: Request.fn check_deadline(view self) -> Result<Bool, Rejection>
 yawl: Request.fn content_type(view self) -> String
 yawl: Request.fn cookie(view self, name: view String) -> Option<String>
 yawl: Request.fn expired(view self) -> Bool
 yawl: Request.fn form(view self) -> Result < List < (String, String) >, Rejection >
 yawl: Request.fn header(view self, name: view String) -> Option<String>
+yawl: Request.fn in_memory(view self) -> Result<Bool, Rejection>
 yawl: Request.fn json_body(view self) -> Result<json.Value, Rejection>
 yawl: Request.fn json_fields(view self) -> Result < List < (String, String) >, Rejection >
 yawl: Request.fn json_lines(view self) -> Result<List<json.Value>, Rejection>
@@ -130,6 +143,7 @@ yawl: Router.fn route_with(mut self, layer: Layer<S>)
 yawl: Router.fn route_wrap(mut self, layers: Stack<S>)
 yawl: Router.fn serve_dir(mut self, prefix: view String, folder: view String)
 yawl: Router.fn serve_file(mut self, pattern: view String, folder: view String, name: view String)
+yawl: Router.fn serve_files(mut self, prefix: view String, folder: view String, max_bytes: Int)
 yawl: Router.fn serve_metrics(mut self, pattern: view String, counted: Shared<Metrics>)
 yawl: Router.fn serve_openapi(mut self, pattern: view String, title: view String, version: view String)
 yawl: Router.fn trust_proxies(mut self, addresses: view List<String>) -> Result<Bool, String>
@@ -172,6 +186,7 @@ yawl: fn reject_with(answer: Response) -> Rejection
 yawl: fn rejection_from_errors(errors: validation.Errors) -> Rejection
 yawl: fn router<S>() -> Router<S>
 yawl: fn secure_headers<S>() -> Stack<S>
+yawl: fn send_file(out: mut server.Stream, req: view Request, path: view String, max_bytes: Int) -> Bool
 yawl: fn serve<S>(site: App<S>, port: Int) -> Int
 yawl: fn serve_at<S>(site: App<S>, host: view String, port: Int, limits: view server.Config, stop: view server.Stop) -> Int
 yawl: fn serve_listener<S>(listener: view net.TcpListener, site: App<S>, limits: view server.Config, stop: view server.Stop)

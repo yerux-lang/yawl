@@ -7,7 +7,7 @@ or change anything listed below, and a major release says how to move ([migratio
 
 - Every line of [API.txt](API.txt): public functions, types, methods, enum variants and trait methods. `check.sh`
   regenerates it from the sources (`tools/api.sh`) and fails when they differ, so a change of API cannot slip in.
-- These fields, which programs read or set directly: `Request` `method`, `path`, `headers`, `body`, `params`, `query` and `extensions`; `CorsRules` `origins`,\n  `methods`, `headers` and `max_age_s`. `Response` is the type of `std.http.server` and follows Yerux.
+- These fields, which programs read or set directly: `Request` `method`, `path`, `headers`, `body`, `params`, `query` and `extensions`; `CorsRules` `origins`,\n  `methods`, `headers` and `max_age_s`. Also every field of `upload.Limits` and `upload.File`, and `fields` and `files` of `upload.Form`. `Response` is the type of `std.http.server` and follows Yerux.
 - The behaviour the README and these docs describe.
 
 ## What it does not cover

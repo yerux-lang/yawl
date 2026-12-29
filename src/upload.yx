@@ -1,0 +1,333 @@
+// Uploads that do not take memory. Give the server a folder for large bodies and a larger limit for the route:
+//
+//   var limits = yawl.config()
+//   limits.spool_bodies("uploads/incoming", 65536)
+//   limits.limit_body("POST", "/files", 104857600)
+//
+// and take the files of the request in the handler:
+//
+//   let form = upload.receive(req, "uploads/incoming", upload.limits())?
+//   form.keep(0, "uploads/{name_of_your_own}")?
+//
+// The request is read in pieces wherever the body is, in memory or in the file the server wrote.
+import std.crypto
+import std.fs
+import std.http.server
+import std.io
+import std.path
+import yawl
+
+/// What one upload may carry. The size of the whole request is the server's limit (`max_body`, `limit_body`).
+pub struct Limits {
+  /// bytes of each file
+  file_bytes: Int,
+  /// number of files
+  files: Int,
+  /// number of text fields
+  fields: Int,
+  /// bytes of all the text fields together
+  field_bytes: Int,
+}
+
+/// 10 files of 64 MiB, and 100 text fields of 1 MiB together.
+pub fn limits() -> Limits {
+  return Limits { file_bytes: 67108864, files: 10, fields: 100, field_bytes: 1048576 }
+}
+
+/// One file of a request, stored in a temporary file.
+pub struct File {
+  /// the name of the field
+  field: String,
+  /// the name the client gave: a text it chose, not a safe path
+  filename: String,
+  content_type: String,
+  size: Int,
+  /// where it is until `Form.keep`
+  path: String,
+}
+
+/// The text fields and the files of a request. The temporary files are removed when the form is dropped: `keep` the
+/// ones that stay.
+pub struct Form {
+  /// the text fields, in order: for `T.from_form(form.fields)?`
+  fields: List < (String, String) >,
+  files: List<File>,
+}
+
+impl Drop for Form {
+  fn drop(mut self) {
+    for i in 0..self.files.len() {
+      if !self.files.at(i).path.is_empty() { let _ = fs.remove_file(self.files.at(i).path) }
+    }
+  }
+}
+
+impl Form {
+  /// The first text field of that name.
+  fn field(view self, name: view String) -> Option<String> {
+    for i in 0..self.fields.len() {
+      if self.fields.at(i).0.eq(name) { return Some(self.fields.at(i).1.clone()) }
+    }
+    return None
+  }
+
+  /// The place in `files` of the first file of the field `name`; 422 without one.
+  fn file(view self, name: view String) -> Result<Int, yawl.Rejection> {
+    for i in 0..self.files.len() {
+      if self.files.at(i).field.eq(name) { return Ok(i) }
+    }
+    return Err(yawl.reject(422, "missing file `{name}`"))
+  }
+
+  /// Move the file at `index` to `target`, replacing what is there; it is no longer removed with the form. `target`
+  /// is a path of yours, never the client's `filename`.
+  fn keep(mut self, index: Int, target: view String) -> Result<Bool, yawl.Rejection> {
+    if index < 0 || index >= self.files.len() || self.files.at(index).path.is_empty() {
+      return Err(yawl.reject(500, "no such uploaded file"))
+    }
+    store(self.files.at(index).path, target)?
+    self.files.at(index).path = String.new()
+    return Ok(true)
+  }
+}
+
+// rename, or copy when the two are on different file systems
+fn store(from: view String, target: view String) -> Result<Bool, yawl.Rejection> {
+  if fs.rename(from, target).is_ok() { return Ok(true) }
+  if fs.copy(from, target).is_err() { return Err(yawl.reject(500, "the upload cannot be stored")) }
+  let _ = fs.remove_file(from)
+  return Ok(true)
+}
+
+/// Put the body of the request, of any content type, in the file `target`, replacing it: the bytes written. The
+/// server's limit for the route bounds it.
+pub fn save_body(req: view yawl.Request, target: view String) -> Result<Int, yawl.Rejection> {
+  let size = req.body_size()
+  match req.body_file() {
+    Some(from) => { store(from, target)? }
+    None => {
+      if fs.write(target, req.body).is_err() { return Err(yawl.reject(500, "the upload cannot be stored")) }
+    }
+  }
+  return Ok(size)
+}
+
+const PIECE: Int = 65536
+const HEAD_LIMIT: Int = 8192
+
+// the body of a request, a piece at a time
+struct Source {
+  file: List<fs.File>,
+  /// what has been read and not used yet
+  held: String,
+  ended: Bool,
+}
+
+// the bytes [from, to) of `text`: `slice` refuses to cut inside a character, and a body is any bytes
+fn cut(text: view String, from: Int, to: Int) -> String {
+  var out = String.new()
+  for i in from..to { out.push_byte(text.byte(i)) }
+  return out
+}
+
+impl Source {
+  // read more; false at the end of the body
+  fn more(mut self) -> Result<Bool, yawl.Rejection> {
+    if self.ended || self.file.len() == 0 { return Ok(false) }
+    match self.file.at(0).read_bytes(PIECE) {
+      Ok(bytes) => {
+        if bytes.len() == 0 {
+          self.ended = true
+          return Ok(false)
+        }
+        for i in 0..bytes.len() { self.held.push_byte(bytes[i].to_int()) }
+        return Ok(true)
+      }
+      Err(_) => { return Err(yawl.reject(500, "the upload cannot be read")) }
+    }
+  }
+
+  fn drop_front(mut self, count: Int) { self.held = cut(self.held, count, self.held.len()) }
+
+  // have at least `count` bytes
+  fn need(mut self, count: Int) -> Result<Bool, yawl.Rejection> {
+    while self.held.len() < count {
+      if !self.more()? { return Err(yawl.reject(400, "the body ends early")) }
+    }
+    return Ok(true)
+  }
+}
+
+// where the data of a part goes: a file, or `text` for a field and for what is skipped
+struct Sink {
+  file: List<fs.File>,
+  text: String,
+  keep_text: Bool,
+  size: Int,
+  limit: Int,
+}
+
+impl Sink {
+  fn take(mut self, data: view String) -> Result<Bool, yawl.Rejection> {
+    self.size = self.size + data.len()
+    if self.size > self.limit { return Err(yawl.reject(413, "a part of the upload is too large")) }
+    if self.file.len() > 0 {
+      if self.file.at(0).write_str(data).is_err() { return Err(yawl.reject(500, "the upload cannot be stored")) }
+    } else if self.keep_text {
+      self.text.push_str(data)
+    }
+    return Ok(true)
+  }
+}
+
+// give `sink` everything up to the next `delimiter`, and pass it
+fn until(source: mut Source, delimiter: view String, sink: mut Sink) -> Result<Bool, yawl.Rejection> {
+  while true {
+    let at = source.held.find(delimiter)
+    if at >= 0 {
+      sink.take(cut(source.held, 0, at))?
+      source.drop_front(at + delimiter.len())
+      return Ok(true)
+    }
+    // the end may hold the start of the delimiter
+    let sure = source.held.len() - delimiter.len() + 1
+    if sure > 0 {
+      sink.take(cut(source.held, 0, sure))?
+      source.drop_front(sure)
+    }
+    if !source.more()? { return Err(yawl.reject(400, "a part without a closing boundary")) }
+  }
+  return Ok(true)
+}
+
+fn boundary_of(content_type: view String) -> Result<String, yawl.Rejection> {
+  if !content_type.to_lower().starts_with("multipart/form-data") {
+    return Err(yawl.reject(415, "Expected request with `Content-Type: multipart/form-data`"))
+  }
+  let pieces = content_type.split(";")
+  for i in 1..pieces.len() {
+    let piece = String.from(pieces.at(i).trim())
+    if piece.to_lower().starts_with("boundary=") {
+      var value = cut(piece, 9, piece.len())
+      if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") { value = cut(value, 1, value.len() - 1) }
+      if value.is_empty() || value.len() > 70 { return Err(yawl.reject(400, "bad boundary")) }
+      return Ok(move value)
+    }
+  }
+  return Err(yawl.reject(400, "missing boundary"))
+}
+
+// the name, file name and type of a part, read by the parser of `std.http.server` from its header lines
+fn described(head: view String) -> Result<server.Part, yawl.Rejection> {
+  var headers = List < (String, String) >.new()
+  headers.push((String.from("content-type"), String.from("multipart/form-data; boundary=p")))
+  let probe = server.Request {
+    method: String.from("POST"), target: String.from("/"), path: String.from("/"), raw_path: String.from("/"),
+    query: String.new(), minor: 1, headers: move headers, body: "--p\r\n{head}\r\n\r\n\r\n--p--", keep_alive: false,
+  }
+  match server.multipart(probe, 1) {
+    Ok(parts) => {
+      if parts.len() != 1 { return Err(yawl.reject(400, "a part without headers")) }
+      let part = parts.at(0)
+      return Ok(server.Part {
+        name: part.name.clone(), filename: part.filename.clone(), content_type: part.content_type.clone(), data: String.new(),
+      })
+    }
+    Err(problem) => { return Err(yawl.reject(400, problem)) }
+  }
+}
+
+fn temporary(dir: view String, form: mut Form, part: view server.Part) -> Result<fs.File, yawl.Rejection> {
+  let suffix = match crypto.random_hex(16) {
+    Ok(found) => { move found }
+    Err(_) => { return Err(yawl.reject(500, "the upload cannot be stored")) }
+  }
+  let target = path.join(dir, "yawl-upload-{suffix}")
+  var how = fs.options()
+  how.read = false
+  how.write = true
+  how.create_new = true
+  how.mode = 384
+  match fs.open_with(target, how) {
+    Ok(file) => {
+      // in the form from the start, so that it goes away if the upload is refused
+      form.files.push(File {
+        field: part.name.clone(),
+        filename: part.filename.clone(),
+        content_type: part.content_type.clone(),
+        size: 0,
+        path: target.clone(),
+      })
+      return Ok(move file)
+    }
+    Err(_) => { return Err(yawl.reject(500, "the upload cannot be stored")) }
+  }
+}
+
+/// Read a `multipart/form-data` request: text fields in memory, each file into a new file of `dir` (which must exist;
+/// random name, readable by its owner only). 415 and 400 for a request that is not well formed, 413 past a limit, and
+/// 500 when a file cannot be written; on any of them nothing stays in `dir`.
+pub fn receive(req: view yawl.Request, dir: view String, bounds: view Limits) -> Result<Form, yawl.Rejection> {
+  let content_type = match req.header("content-type") {
+    Some(value) => { move value }
+    None => { return Err(yawl.reject(415, "Expected request with `Content-Type: multipart/form-data`")) }
+  }
+  let boundary = boundary_of(content_type)?
+  // the first delimiter is found as the others are
+  var source = Source { file: List<fs.File>.new(), held: String.from("\r\n"), ended: false }
+  match req.body_file() {
+    Some(from) => {
+      match fs.open(from) {
+        Ok(file) => { source.file.push(move file) }
+        Err(_) => { return Err(yawl.reject(500, "the upload cannot be read")) }
+      }
+    }
+    None => { source.held.push_str(req.body) }
+  }
+  let delimiter = "\r\n--{boundary}"
+  var form = Form { fields: List < (String, String) >.new(), files: List<File>.new() }
+  var field_bytes = 0
+  // text before the first delimiter is ignored (RFC 2046)
+  var preamble = Sink { file: List<fs.File>.new(), text: String.new(), keep_text: false, size: 0, limit: 9223372036854775807 }
+  until(source, delimiter, preamble)?
+  while true {
+    // "--" ends the body; CRLF (after optional blanks) starts a part
+    source.need(2)?
+    if source.held.byte(0) == 45 && source.held.byte(1) == 45 { return Ok(move form) }
+    var blanks = 0
+    while source.held.byte(blanks) == 32 || source.held.byte(blanks) == 9 {
+      blanks = blanks + 1
+      if blanks > HEAD_LIMIT { return Err(yawl.reject(400, "bad delimiter line")) }
+      source.need(blanks + 1)?
+    }
+    source.need(blanks + 2)?
+    if source.held.byte(blanks) != 13 || source.held.byte(blanks + 1) != 10 { return Err(yawl.reject(400, "bad delimiter line")) }
+    source.drop_front(blanks + 2)
+    var head_end = source.held.find("\r\n\r\n")
+    while head_end < 0 && source.held.len() <= HEAD_LIMIT + 4 {
+      if !source.more()? { break }
+      head_end = source.held.find("\r\n\r\n")
+    }
+    if head_end < 0 || head_end > HEAD_LIMIT { return Err(yawl.reject(400, "a part without a blank line after its headers")) }
+    let part = described(cut(source.held, 0, head_end))?
+    source.drop_front(head_end + 4)
+    var sink = Sink { file: List<fs.File>.new(), text: String.new(), keep_text: true, size: 0, limit: bounds.file_bytes }
+    if part.filename.is_empty() {
+      if form.fields.len() >= bounds.fields { return Err(yawl.reject(413, "too many fields")) }
+      sink.limit = bounds.field_bytes - field_bytes
+    } else {
+      if form.files.len() >= bounds.files { return Err(yawl.reject(413, "too many files")) }
+      let file = temporary(dir, form, part)?
+      sink.file.push(move file)
+    }
+    until(source, delimiter, sink)?
+    if part.filename.is_empty() {
+      if !io.valid_utf8(sink.text) { return Err(yawl.reject(400, "multipart form field must be UTF-8")) }
+      field_bytes = field_bytes + sink.size
+      form.fields.push((part.name.clone(), sink.text.clone()))
+    } else {
+      form.files.at(form.files.len() - 1).size = sink.size
+    }
+  }
+  return Ok(move form)
+}

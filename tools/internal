@@ -15,3 +15,5 @@
 : struct Entry$
 : Layer\.Chosen
 : Router\.fn adopt\(
+: Source\.fn
+: Sink\.fn

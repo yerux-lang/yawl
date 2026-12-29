@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+Requires Yerux 3.13.0 or newer.
+
+- Large uploads without the memory: with `server.Config.spool_bodies`, `yawl.upload.receive` reads a multipart body
+  in pieces into files, with limits per file, number of files and fields; `upload.save_body` keeps a raw body;
+  `req.body_file()` and `req.body_size()`.
+- Large downloads without the memory: `Router.serve_files` and `yawl.send_file`, with `Content-Length`, `ETag`,
+  `Range` and a size limit.
+- Fixed: `Layer.BodyLimit` did not count a body that the server had written to a file.
 - `Router.trust_proxies(addresses)`: behind a reverse proxy, `req.remote_addr()` and `Layer.ClientRate` see the
   client named in `X-Forwarded-For` by a proxy you trust (addresses or networks), instead of the proxy.
 - `CorsWithCredentials.allow_origin(origin)`: more than one exact origin for credentialed requests.
