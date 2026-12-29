@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.4.0
+
 Requires Yerux 3.13.0 or newer.
 
 - Large uploads without the memory: with `server.Config.spool_bodies`, `yawl.upload.receive` reads a multipart body

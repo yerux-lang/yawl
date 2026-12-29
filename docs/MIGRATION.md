@@ -17,6 +17,7 @@ Use Yerux 3.13.0 or newer: large files need `Config.spool_bodies` of `std.http.s
 | 0.9.1 | `Layer.SameOrigin` and WebSocket upgrades refuse duplicate or contradictory origin metadata | nothing for a browser |
 | 1.2.1 | the layers that decide who gets in run on streaming routes, and `FromFn` and `SameOrigin` on WebSocket handshakes (security) | remove checks repeated in stream callbacks; name socket origins in `SameOrigin` too |
 | 1.3.0 | needs Yerux 3.11.0; streams send the headers of the layers with a plain `out.start` too | nothing |
+| 1.4.0 | needs Yerux 3.13.0; large uploads and downloads without the memory, trusted proxies, several credentialed origins | nothing |
 
 ## New enum variants
 
