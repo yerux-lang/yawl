@@ -4,7 +4,7 @@
 
 Yawl is a typed HTTP router over `std.http.server`. It builds its route table once and shares it with workers.
 
-Current version: **1.4.0** ([changes](CHANGELOG.md)).
+Current version: **1.5.0** ([changes](CHANGELOG.md)).
 
 ## Installation
 
@@ -12,7 +12,7 @@ Use Yerux 3.13.0 or newer: large files need `Config.spool_bodies` of `std.http.s
 
 ```toml
 [dependencies]
-yawl = { git = "https://github.com/yerux-lang/yawl.git", tag = "v1.4.0" }
+yawl = { git = "https://github.com/yerux-lang/yawl.git", tag = "v1.5.0" }
 ```
 
 ```yerux
