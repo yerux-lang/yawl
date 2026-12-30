@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: a stream or WebSocket handler that panics kept its worker slot; after 48 of them every stream, socket and
+  file sent by `serve_files` answered "busy" until a restart.
+
 ## 1.6.0
 
 - `Layer.Deflate` compresses answers for a client that takes `deflate`; `Layer.Decompress` also reads deflate bodies.

@@ -1,5 +1,7 @@
 // The panic boundary (`Layer.CatchPanic`) and the request checks that go with it.
 import yawl
+import std.http.server
+import std.net
 import testing
 import std.recover
 import std.sync
@@ -112,4 +114,52 @@ test "requests are validated, their headers set and carried into the answer" {
   assert(answer.status == 200)
   assert(answer.body.eq("blue"))
   assert(testing.header(answer, "X-Trace").eq("abc"))
+}
+
+fn feed(site: view Site, req: view yawl.Request, out: mut server.Stream) {
+  if req.path.eq("/broken-feed") { panic("the feed is broken") }
+  if out.start(200, "text/plain") { let _ = out.send("fine") }
+}
+
+fn ask(port: Int, path: view String) -> String {
+  var socket = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  let _ = net.set_read_timeout(socket, 5000)
+  let _ = net.write(socket, "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+  var out = String.new()
+  while true {
+    match net.read(socket, 4096) {
+      Ok(text) => {
+        if text.is_empty() { break }
+        out.push_str(text)
+      }
+      Err(_) => { break }
+    }
+  }
+  return move out
+}
+
+test "a stream handler that panics gives back its worker" {
+  var routes = yawl.router<Site>()
+  routes.get_stream("/feed", feed)
+  routes.get_stream("/broken-feed", feed)
+  let site = yawl.app(Site { count: Locked.new(0), logged: Atomic<Int>.new(0) }, move routes)
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  let limits = server.config()
+  scope {
+    let halt = stop.share()
+    let running = spawn move || {
+      yawl.serve_listener(listener, move site, limits, halt)
+      return 0
+    }
+    // more than the streams a server holds at once
+    for i in 0..60 { let _ = ask(port, "/broken-feed") }
+    let after = ask(port, "/feed")
+    // the server is stopped first: a failed assert must not leave the scope waiting for it
+    stop.request()
+    let _ = running.join()
+    assert(after.contains("200 OK"))
+    assert(after.contains("fine"))
+  }
 }

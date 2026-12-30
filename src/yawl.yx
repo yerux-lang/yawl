@@ -2373,6 +2373,13 @@ fn through<S>(table: view Router<S>, state: view S, req: mut Request, rest: view
   }
 }
 
+// one of the workers held by a stream or a socket, given back by the destructor: a handler that panics skips the rest
+struct Held { count: Shared<Atomic<Int>> }
+
+impl Drop for Held {
+  fn drop(mut self) { let before = self.count.get().add(-1) }
+}
+
 // a place of a gate, given back by the destructor
 struct Place { gate: Shared<Gate> }
 
@@ -2710,7 +2717,7 @@ pub struct App<S> {
   table: Shared<Router<S>>,
   paths: server.Router,
   /// open streams and WebSockets, each of which holds a worker
-  held: Atomic<Int>,
+  held: Shared<Atomic<Int>>,
   max_held: Int,
   /// the connections are encrypted by this server
   tls: Bool,
@@ -2719,7 +2726,7 @@ pub struct App<S> {
 pub fn app<S>(state: S, routes: Router<S>) -> App<S> {
   var paths = server.router()
   for i in 0..routes.entries.len() { paths.add_owned(routes.entries.at(i).method, routes.entries.at(i).pattern, i) }
-  return App<S> { state: Shared.new(move state), table: Shared.new(move routes), paths: move paths, held: Atomic<Int>.new(0), max_held: 48, tls: false }
+  return App<S> { state: Shared.new(move state), table: Shared.new(move routes), paths: move paths, held: Shared.new(Atomic<Int>.new(0)), max_held: 48, tls: false }
 }
 
 fn request_of(raw: view server.Request, query: List < (String, String) >, proxies: view List<Network>) -> Request {
@@ -3185,12 +3192,12 @@ impl < S > server.Handler for App<S> {
         if !self.identify(req, found.id) { return }
         match self.table.get().entries.at(found.id).target {
           Socket(handler) => {
-            if self.held.add(1) >= self.max_held {
+            let place = Held { count: self.held.clone() }
+            if self.held.get().add(1) >= self.max_held {
               socket.close(1013, "busy")
             } else {
               handler(self.state.get(), req, socket)
             }
-            let before = self.held.add(-1)
           }
           _ => {}
         }
@@ -3231,16 +3238,17 @@ impl < S > server.Handler for App<S> {
         match entry.target {
           Stream(handler) => {
             if !self.enter(req, found.id, out) { return }
-            if self.held.add(1) >= self.max_held {
+            let place = Held { count: self.held.clone() }
+            if self.held.get().add(1) >= self.max_held {
               busy(out)
             } else {
               handler(self.state.get(), req, out)
             }
-            let before = self.held.add(-1)
           }
           Files(folder, max_bytes) => {
             if !self.enter(req, found.id, out) { return }
-            if self.held.add(1) >= self.max_held {
+            let place = Held { count: self.held.clone() }
+            if self.held.get().add(1) >= self.max_held {
               busy(out)
             } else {
               let name = match lookup(req.params, "file") { Some(value) => { move value } None => { String.new() } }
@@ -3249,7 +3257,6 @@ impl < S > server.Handler for App<S> {
                 None => { plain(out, 404, "no such file") }
               }
             }
-            let before = self.held.add(-1)
           }
           _ => { let _ = out.start(404, "text/plain") }
         }
