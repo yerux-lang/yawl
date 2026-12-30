@@ -4,6 +4,7 @@ import testing
 import std.env
 import std.fs
 import std.json
+import std.recover
 import std.sqlite
 
 fn folder(name: view String) -> String {
@@ -130,4 +131,21 @@ test "rows become JSON objects and bad files are refused" {
   assert(fs.write("{dir}/text", "not a database, only words, long enough to be a header of nothing").is_ok())
   assert(database.open("{dir}/text").is_err())
   let _ = fs.remove_dir_all(dir)
+}
+
+fn broken(connection: mut sqlite.Database) -> Result<Int, yawl.Rejection> {
+  let _ = database.run(connection, "INSERT INTO half_done VALUES (1)", sqlite.args())?
+  let empty = List<Int>.new()
+  return Ok(empty.at(0))
+}
+
+test "a panic inside a transaction rolls it back and frees the write lock" {
+  let file = "{env.temp_dir()}/yawl-panic-{env.pid()}.db"
+  let db = database.open(file).unwrap()
+  let _ = db.execute("CREATE TABLE half_done(x)", sqlite.args()).is_ok()
+  let other = db.clone()
+  let outcome = recover.catch(move || other.transaction(broken).is_ok())
+  assert(outcome.is_err())
+  assert(db.execute("INSERT INTO half_done VALUES (2)", sqlite.args()).is_ok())
+  assert_eq(db.query("SELECT x FROM half_done", sqlite.args()).map(|rows| rows.len()).unwrap_or(-1), 1)
 }

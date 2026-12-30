@@ -88,7 +88,7 @@ impl Database {
 
   /// Runs `work` as one transaction: it commits when `work` gives Ok and is rolled back otherwise. The write lock
   /// is taken at the start, so what `work` reads cannot change before it writes. A panic inside `work` that
-  /// `CatchPanic` recovers leaves the lock held until the process restarts.
+  /// `CatchPanic` recovers closes the connection, which rolls the transaction back.
   fn transaction<T>(view self, work: view fn(mut sqlite.Database) -> Result<T, yawl.Rejection>) -> Result<T, yawl.Rejection> {
     var connection = self.connect()?
     return inside(connection, work)
