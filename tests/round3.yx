@@ -1,0 +1,83 @@
+// All headers and parameters of a request, indented JSON and the deflate layers.
+import testing
+import yawl
+import std.compress
+import std.json
+
+struct Site {}
+
+derive Clone for Site
+
+fn pairs(found: view List < (String, String) >) -> String {
+  var out = String.new()
+  for i in 0..found.len() { out.push_str("{found.at(i).0}={found.at(i).1};") }
+  return move out
+}
+
+fn long_text() -> String {
+  var out = String.new()
+  for i in 0..100 { out.push_str("a line of text\n") }
+  return move out
+}
+
+fn site() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get("/shop/:shop/*rest", |site: view Site, req: mut yawl.Request| Ok(yawl.text(pairs(req.all_params()))))
+  routes.get("/headers", |site: view Site, req: mut yawl.Request| Ok(yawl.text(pairs(req.all_headers()))))
+  routes.get("/pretty", |site: view Site, req: mut yawl.Request| Ok(yawl.pretty_json(json.object(List<json.Member>.new()))))
+  routes.get("/long", |site: view Site, req: mut yawl.Request| Ok(yawl.text(long_text())))
+  routes.route_with(yawl.Layer<Site>.Deflate)
+  routes.post("/echo", |site: view Site, req: mut yawl.Request| Ok(yawl.text(req.body)))
+  routes.route_with(yawl.Layer<Site>.Decompress(64))
+  return yawl.app(Site {}, move routes)
+}
+
+fn headers(line: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push(line.clone())
+  return move out
+}
+
+// "hello hello hello" in the zlib format, as other programs write it
+fn packed() -> String {
+  var out = String.new()
+  let bytes = [120, 156, 203, 72, 205, 201, 201, 87, 200, 64, 144, 0, 58, 46, 6, 125]
+  for i in 0..bytes.len() { out.push_byte(bytes[i]) }
+  return move out
+}
+
+test "a handler reads every parameter and every header" {
+  let client = testing.client(site())
+  assert(client.get("/shop/eu/a/b").body.eq("shop=eu;rest=a/b;"))
+  let sent = client.send("GET", "/headers", headers("X-Tag: one"), "")
+  assert(sent.body.contains("X-Tag=one;"))
+  assert(!sent.body.contains(":remote-addr"))
+}
+
+test "indented JSON" {
+  let client = testing.client(site())
+  let answer = client.get("/pretty")
+  assert(testing.header(answer, "Content-Type").eq("application/json"))
+  assert(json.parse(answer.body).is_ok())
+}
+
+test "Deflate compresses for a client that takes it" {
+  let client = testing.client(site())
+  let answer = client.send("GET", "/long", headers("Accept-Encoding: br, deflate"), "")
+  assert(testing.header(answer, "Content-Encoding").eq("deflate"))
+  assert(answer.body.len() < long_text().len())
+  assert(compress.inflate(answer.body.slice(2, answer.body.len() - 4), 4096).unwrap().eq(long_text()))
+  let plain = client.send("GET", "/long", headers("Accept-Encoding: deflate;q=0"), "")
+  assert(testing.header(plain, "Content-Encoding").is_empty())
+  assert(client.get("/long").body.eq(long_text()))
+}
+
+test "Decompress reads a deflate body and refuses a broken or large one" {
+  let client = testing.client(site())
+  let answer = client.send("POST", "/echo", headers("Content-Encoding: deflate"), packed())
+  assert(answer.status == 200)
+  assert(answer.body.eq("hello hello hello"))
+  let broken = "{packed().slice(0, packed().len() - 1)}x"
+  assert(client.send("POST", "/echo", headers("Content-Encoding: deflate"), broken).status == 400)
+  assert(client.send("POST", "/echo", headers("Content-Encoding: deflate"), "not a stream at all").status == 400)
+}

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `Layer.Deflate` compresses answers for a client that takes `deflate`; `Layer.Decompress` also reads deflate bodies.
+- `req.all_headers()` and `req.all_params()` give every header and every route parameter.
+- `yawl.pretty_json` answers indented JSON.
 - CORS can be configured: `allow_origin`, `allow_methods`, `allow_headers`, `expose_headers` and `max_age`, on
   `cors(..)` and on `cors_with_credentials(..)` (exact lists only there).
 - Private cookies: `yawl.set_private_cookie` and `req.private_cookie` encrypt and authenticate a value

@@ -36,6 +36,9 @@ pub fn html(body: view String) -> Response { return server.response(200, "text/h
 
 pub fn json_response(value: view json.Value) -> Response { return server.json(200, json.to_string(value)) }
 
+/// As `json_response`, indented over several lines, for answers that people read.
+pub fn pretty_json(value: view json.Value) -> Response { return server.response(200, "application/json", json.to_pretty(value)) }
+
 pub fn empty(code: Int) -> Response { return server.empty(code) }
 
 pub fn status(code: Int, answer: Response) -> Response {
@@ -377,6 +380,25 @@ impl Request {
       if self.headers.at(i).0.to_lower().eq(wanted) { return Some(self.headers.at(i).1.clone()) }
     }
     return None
+  }
+
+  /// Every header as it arrived, in order, names as the client wrote them and repeated ones each time; `header` is
+  /// the first of one name.
+  fn all_headers(view self) -> List < (String, String) > {
+    var out = List < (String, String) >.new()
+    for i in 0..self.headers.len() {
+      // a name that starts with ':' is what the server noted, not something the client sent
+      if !self.headers.at(i).0.starts_with(":") { out.push((self.headers.at(i).0.clone(), self.headers.at(i).1.clone())) }
+    }
+    return move out
+  }
+
+  /// Every `:name` and `*name` segment of the route with what it took, in the order of the pattern: for a handler
+  /// shared by routes, or for logs. `param` is one of them by name.
+  fn all_params(view self) -> List < (String, String) > {
+    var out = List < (String, String) >.new()
+    for i in 0..self.params.len() { out.push((self.params.at(i).0.clone(), self.params.at(i).1.clone())) }
+    return move out
   }
 
   /// The file that holds the body when it was too large for memory (`server.Config.spool_bodies`), None when it
@@ -1455,8 +1477,11 @@ pub enum Layer<S> {
   /// answers that set a cookie are left alone.
   ETag,
   Gzip,
-  /// Reads a request body sent with `Content-Encoding: gzip` (415 for another encoding, 400 for a broken stream) and
-  /// gives the handler the plain bytes. The number is the most plain bytes accepted (413 beyond it): the size of the
+  /// As `Gzip` with `Content-Encoding: deflate` (the zlib format), for a client that takes it. With both layers the
+  /// inner one wins.
+  Deflate,
+  /// Reads a request body sent with `Content-Encoding: gzip` or `deflate` (415 for another encoding, 400 for a broken
+  /// stream, and for a deflate one that is over the number) and gives the handler the plain bytes. The number is the most plain bytes accepted (413 beyond it): the size of the
   /// compressed body is limited by the server, so give this the same limit as the body.
   Decompress(Int),
   /// 503 with `Retry-After` while the gate has no place left (see `concurrency_limit`)
@@ -2005,6 +2030,79 @@ fn arrive<S>(table: view Router<S>, state: view S, req: mut Request, entry: Int)
   }
 }
 
+// the checksum of the zlib format (RFC 1950)
+fn adler32(data: view String) -> Int {
+  var a = 1
+  var b = 0
+  for i in 0..data.len() {
+    a = (a + data.byte(i)) % 65521
+    b = (b + a) % 65521
+  }
+  return b * 65536 + a
+}
+
+// the plain bytes of a zlib stream of at most `limit`; None for anything else
+fn unzlib(data: view String, limit: Int) -> Option<String> {
+  if data.len() < 7 { return None }
+  let method = data.byte(0)
+  let flags = data.byte(1)
+  // deflate with a window of at most 32 KiB, no preset dictionary, and a header that checks
+  if method % 16 != 8 || method / 16 > 7 || (method * 256 + flags) % 31 != 0 || flags / 32 % 2 == 1 { return None }
+  let plain = match compress.inflate(data.slice(2, data.len() - 4), limit) {
+    Ok(value) => { move value }
+    Err(_) => { return None }
+  }
+  let at = data.len() - 4
+  let declared = data.byte(at) * 16777216 + data.byte(at + 1) * 65536 + data.byte(at + 2) * 256 + data.byte(at + 3)
+  if declared != adler32(plain) { return None }
+  return Some(move plain)
+}
+
+fn zlib(data: view String) -> String {
+  var out = String.new()
+  out.push_byte(120)
+  out.push_byte(156)
+  out.push_str(compress.deflate(data))
+  let check = adler32(data)
+  out.push_byte(check / 16777216 % 256)
+  out.push_byte(check / 65536 % 256)
+  out.push_byte(check / 256 % 256)
+  out.push_byte(check % 256)
+  return move out
+}
+
+// `deflate` in an `Accept-Encoding`, unless its weight is zero
+fn takes_deflate(value: view String) -> Bool {
+  let parts = value.to_lower().split(",")
+  for i in 0..parts.len() {
+    let pieces = parts.at(i).split(";")
+    if !pieces.at(0).trim().eq("deflate") { continue }
+    if pieces.len() < 2 { return true }
+    let weight = String.from(pieces.at(1).trim())
+    return !(weight.eq("q=0") || weight.eq("q=0.0") || weight.eq("q=0.00") || weight.eq("q=0.000"))
+  }
+  return false
+}
+
+// the rules of `server.gzip_response`: text of 256 bytes or more that is not encoded already
+fn deflate_response(req: view Request, answer: mut Response) {
+  if answer.body.len() < 256 { return }
+  match req.header("accept-encoding") {
+    Some(value) => { if !takes_deflate(value) { return } }
+    None => { return }
+  }
+  var kind = String.new()
+  for i in 0..answer.headers.len() {
+    let name = answer.headers.at(i).0.to_lower()
+    if name.eq("content-encoding") { return }
+    if name.eq("content-type") { kind = answer.headers.at(i).1.to_lower() }
+  }
+  if !(kind.starts_with("text/") || kind.contains("json") || kind.contains("javascript") || kind.contains("xml")) { return }
+  answer.body = zlib(answer.body)
+  server.add_header(answer, "Content-Encoding", "deflate")
+  server.add_header(answer, "Vary", "Accept-Encoding")
+}
+
 fn step<S>(table: view Router<S>, state: view S, req: mut Request, next: view Next<S>) -> Response {
   if next.at >= next.chain.len() { return arrive(table, state, req, next.entry) }
   let rest = following(next)
@@ -2115,23 +2213,31 @@ fn through<S>(table: view Router<S>, state: view S, req: mut Request, rest: view
         }
       }
       if count == 0 || (count == 1 && coding.eq("identity")) { return step(table, state, req, rest) }
-      if count > 1 || !(coding.eq("gzip") || coding.eq("x-gzip")) {
+      let zlib = coding.eq("deflate")
+      if count > 1 || !(zlib || coding.eq("gzip") || coding.eq("x-gzip")) {
         return server.text(415, "unsupported Content-Encoding")
       }
       if req.body_file().is_some() { return server.text(413, "compressed body too large") }
-      if req.body.is_empty() { return server.text(400, "empty gzip body") }
-      // the last four bytes say how big the plain body is: refuse a bomb before inflating it
-      if req.body.len() >= 18 && req.body.byte(0) == 31 && req.body.byte(1) == 139 {
-        let at = req.body.len() - 4
-        let declared = req.body.byte(at) + req.body.byte(at + 1) * 256 + req.body.byte(at + 2) * 65536 + req.body.byte(at + 3) * 16777216
-        if declared > limit { return server.text(413, "length limit exceeded") }
-      }
-      match compress.gunzip(req.body) {
-        Ok(plain) => {
-          if plain.len() > limit { return server.text(413, "length limit exceeded") }
-          req.body = move plain
+      if req.body.is_empty() { return server.text(400, "empty compressed body") }
+      if zlib {
+        match unzlib(req.body, limit) {
+          Some(plain) => { req.body = move plain }
+          None => { return server.text(400, "invalid or too large deflate body") }
         }
-        Err(_) => { return server.text(400, "invalid gzip body") }
+      } else {
+        // the last four bytes say how big the plain body is: refuse a bomb before inflating it
+        if req.body.len() >= 18 && req.body.byte(0) == 31 && req.body.byte(1) == 139 {
+          let at = req.body.len() - 4
+          let declared = req.body.byte(at) + req.body.byte(at + 1) * 256 + req.body.byte(at + 2) * 65536 + req.body.byte(at + 3) * 16777216
+          if declared > limit { return server.text(413, "length limit exceeded") }
+        }
+        match compress.gunzip(req.body) {
+          Ok(plain) => {
+            if plain.len() > limit { return server.text(413, "length limit exceeded") }
+            req.body = move plain
+          }
+          Err(_) => { return server.text(400, "invalid gzip body") }
+        }
       }
       var kept = List < (String, String) >.new()
       for i in 0..req.headers.len() {
@@ -2161,6 +2267,11 @@ fn through<S>(table: view Router<S>, state: view S, req: mut Request, rest: view
       var answer = step(table, state, req, rest)
       let raw = req.raw()
       let _ = server.gzip_response(raw, answer)
+      return move answer
+    }
+    Deflate => {
+      var answer = step(table, state, req, rest)
+      deflate_response(req, answer)
       return move answer
     }
     SetHeader(name, value) => {

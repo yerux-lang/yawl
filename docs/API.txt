@@ -88,6 +88,7 @@ yawl: Layer.Cors(CorsRules)
 yawl: Layer.CorsWithCredentials(CorsWithCredentials)
 yawl: Layer.Count(Shared<Metrics>)
 yawl: Layer.Decompress(Int)
+yawl: Layer.Deflate
 yawl: Layer.ETag
 yawl: Layer.FromFn(shared fn(view S, mut Request, view Next<S>) -> Response)
 yawl: Layer.Gzip
@@ -115,6 +116,8 @@ yawl: Operation.fn returns(self, code: Int, description: view String) -> Operati
 yawl: Operation.fn tag(self, name: view String) -> Operation
 yawl: RateLimit.fn allow(view self) -> Bool
 yawl: RateLimit.fn retry_after(view self) -> Int
+yawl: Request.fn all_headers(view self) -> List < (String, String) >
+yawl: Request.fn all_params(view self) -> List < (String, String) >
 yawl: Request.fn basic_auth(view self) -> Result < (String, String), Rejection >
 yawl: Request.fn bearer(view self) -> Result<String, Rejection>
 yawl: Request.fn body_file(view self) -> Option<String>
@@ -204,6 +207,7 @@ yawl: fn no_content() -> Response
 yawl: fn openapi<S>(table: view Router<S>, title: view String, version: view String) -> json.Value
 yawl: fn operation(summary: view String) -> Operation
 yawl: fn permanent_redirect(location: view String) -> Response
+yawl: fn pretty_json(value: view json.Value) -> Response
 yawl: fn rate_limit(maximum: Int, duration_ms: Int) -> RateLimit
 yawl: fn rate_limit_per_client(maximum: Int, duration_ms: Int) -> ClientLimits
 yawl: fn redirect(location: view String) -> Response
