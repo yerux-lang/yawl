@@ -1,0 +1,38 @@
+// HTTPS without a proxy in front: `import yawl.secure`, then `yawl.secure.serve_tls(..)`. Experimental and Linux
+// x86-64, as std.https; only programs that import this need the TLS library of the system.
+import yawl
+import std.https
+import std.http.server
+import std.net
+
+/// Serves on `host` ("127.0.0.1", "0.0.0.0") over TLS until `stop` is requested, with the certificate chain and key
+/// in PEM files; 2 for a bad port, 1 when the address, the port or the files cannot be used.
+///
+/// Streams (`get_stream`, `serve_files`) and WebSocket routes answer 501 over TLS, and large bodies are not spooled
+/// to disk: an application that needs those keeps its proxy.
+pub fn serve_tls<S>(site: yawl.App<S>, host: view String, port: Int, certificate: view String, key: view String, limits: view server.Config, stop: view server.Stop) -> Int {
+  var address = match net.address("127.0.0.1", port) {
+    Ok(value) => { move value }
+    Err(_) => { print("bad port"); return 2 }
+  }
+  address.ip = host.clone()
+  let listener = match net.listen(address) {
+    Ok(value) => { move value }
+    Err(problem) => { print(problem.message); return 1 }
+  }
+  print("listening on https://{host}:{port}")
+  match serve_tls_listener(listener, move site, certificate, key, limits, stop) {
+    Ok(_) => { return 0 }
+    Err(problem) => { print(problem); return 1 }
+  }
+}
+
+/// `serve_tls` on a listener the caller opened, as a test does on port 0.
+pub fn serve_tls_listener<S>(listener: view net.TcpListener, site: yawl.App<S>, certificate: view String, key: view String, limits: view server.Config, stop: view server.Stop) -> Result<Bool, String> {
+  var secured = move site
+  secured.behind_tls()
+  match https.serve(listener, certificate, key, Shared.new(move secured), limits, stop) {
+    Ok(_) => { return Ok(true) }
+    Err(problem) => { return Err(problem.message.clone()) }
+  }
+}

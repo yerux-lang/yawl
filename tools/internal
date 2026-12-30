@@ -4,6 +4,8 @@
 : App\.fn asked_about\(
 : App\.fn identify\(
 : App\.fn run\(
+: App\.fn behind_tls\(
+: App\.fn received\(
 : Metrics\.fn record\(
 : Metrics\.fn render\(
 : RateLimit\.fn allow_at\(

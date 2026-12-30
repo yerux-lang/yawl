@@ -101,3 +101,28 @@ test "only an address is served on" {
   assert(refused("localhost") == 2)
   assert(refused("0.0.0.0/0") == 2)
 }
+
+fn address(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("{req.scheme()} {req.host().unwrap_or("none")}"))
+}
+
+test "a trusted proxy says the scheme and host the client used" {
+  var routes = yawl.router<Site>()
+  routes.get("/peer", address)
+  var named = List<String>.new()
+  named.push(String.from("127.0.0.1"))
+  assert(routes.trust_proxies(named).is_ok())
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  let limits = yawl.config()
+  var seen = String.new()
+  scope {
+    let served = yawl.app(Site {}, move routes)
+    let theirs = stop.share()
+    let serving = spawn move || { yawl.serve_listener(listener, move served, limits, theirs) }
+    seen = ask(port, "203.0.113.7\r\nX-Forwarded-Proto: http, https\r\nX-Forwarded-Host: shop.example")
+    stop.request()
+  }
+  assert(seen.eq("200 https shop.example"))
+}

@@ -284,11 +284,28 @@ network that visitors connect from. A connection from anywhere else keeps its ow
 In process, one thread answers about 268 000 plain requests per second; over loopback with 64
 kept connections, about 170 000. Conditions and the other cases are in [benchmarks](docs/BENCHMARKS.md).
 
-Yerux's standard library has no TLS and no HTTP/2, and implementing either here would mean writing a cryptographic
-protocol stack inside a web framework, which nobody should trust without years of review. So Yawl serves HTTP/1.1
-on loopback and expects a reverse proxy (Caddy, nginx) to terminate TLS and speak HTTP/2 to browsers. Behind it,
-mark cookies `.secure()`, add `Strict-Transport-Security` with `Layer.SetHeader`, and name the proxy (see Behind a
-proxy).
+Yawl has no HTTP/2, and its own `serve` speaks HTTP/1.1 without TLS on loopback: in production put a reverse proxy
+(Caddy, nginx) in front to terminate TLS and speak HTTP/2 to browsers. Behind it, mark cookies `.secure()`, add
+`Strict-Transport-Security` with `Layer.SetHeader`, and name the proxy (see Behind a proxy). For a service without a
+proxy there is the experimental `serve_tls` (see Browsers, private cookies and TLS).
+
+## Browsers, private cookies and TLS
+
+`yawl.cors(origin)` allows the usual methods and the headers `content-type` and `authorization`. A page that sends a
+header of its own, or reads one of the answer, needs it named:
+
+    let policy = yawl.cors("https://app.example").allow_headers("content-type, x-api-key").expose_headers("x-total")
+    routes.layer(yawl.Layer<State>.Cors(move policy))
+
+`yawl.set_private_cookie(answer, yawl.cookie("cart", value), key)` sends a value the browser can neither read nor
+change; `req.private_cookie("cart", key)` gets it back. The key is a secret of at least 32 bytes.
+
+`req.host()` and `req.scheme()` build absolute links. Behind a proxy named by `trust_proxies` they come from
+`X-Forwarded-Host` and `X-Forwarded-Proto`: the proxy has to set both, or remove what the client sent.
+
+Without a proxy, `import yawl.secure` and `yawl.secure.serve_tls(app, "0.0.0.0", 8443, "cert.pem", "key.pem",
+yawl.config(), server.stop_handle())`. It is experimental, needs Linux x86-64, speaks HTTP/1.1 only, and streams,
+`serve_files` and WebSocket routes answer 501 there.
 
 ## OpenAPI
 
@@ -398,12 +415,12 @@ Inventory: the `axum`, `axum-core`, `axum-extra`, `axum-macros` crates and the A
 | Area | Covered | Pending or not possible yet |
 |---|---|---|
 | Routing | methods, `HEAD` for `GET` routes, `any`, params, wildcard, `nest`, `merge`, fallbacks (404 and 405), static dir, automatic `OPTIONS`, canonical-path redirect (trailing and doubled slashes) | mounting another service, typed paths |
-| Extractors | path, query (typed and repeated), form, multipart (typed fields and files), JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed), bearer, basic credentials, matched path, request id, connection address, request deadline | automatic injection by handler signature (no reflection), private (encrypted) cookies, raw byte streams |
+| Extractors | path, query (typed and repeated), form, multipart (typed fields and files), JSON (typed, nested, or tree), NDJSON, headers, cookies (plain, signed, private), bearer, basic credentials, matched path, request id, connection address, request deadline | automatic injection by handler signature (no reflection), raw byte streams |
 | Responses | text, HTML, JSON, NDJSON, status, headers, cookies with attributes (`Secure`, `SameSite`, `__Host-` rules) and their removal, redirects (303/307/308), download, SSE, streamed files with ranges, headers on streams | protobuf |
 | Middleware | metrics with latency histograms, layer stacks (`append`, `when`, `option`), `FromFn`, `MapRequest`, `MapResponse`, trace, timeout, body limit, CORS, rate limit (global, per client address, per request key), layers for a single route (`route_with`: deadline, quota, body limit, gzip), gzip, `ETag` with 304, secure headers preset, set header, bearer, request id, CSRF protection (`SameOrigin`), concurrency limit with load shedding, request decompression (gzip, bounded), catch-panic (`CatchPanic`), request validation (`Validate`), request header set and propagation, client address behind trusted proxies, server-side sessions (from `std.http.server`) | preempting a running handler (not in the language: a handler stops itself with `check_deadline`), deflate and brotli (only gzip in the library), retry and buffering (client-side tower layers) |
 | State and errors | shared state, `Rejection`, `IntoResponse`, error shape through `MapResponse` | substates by projection (`FromRef`): a handler cannot capture one, so it names the part it needs as a trait (see Parts of the state); per-extractor custom rejections |
 | Data | SQLite (`yawl.database`): migrations, bound parameters, transactions, errors as 409/503/500, rows as JSON | database servers (no client in the library), connection pool |
-| Serving | WebSocket routes, threads, graceful shutdown, in-process test client | TLS and HTTP/2 (use a reverse proxy, see above), Unix sockets, WebSocket subprotocols and extensions |
+| Serving | WebSocket routes, threads, graceful shutdown, in-process test client | HTTP/2, TLS for streams and WebSockets (use a reverse proxy), Unix sockets, WebSocket subprotocols and extensions |
 | Examples | hello, todos, REST API, JWT auth, forms and static site, recipes, persistent notes with Prometheus, WebSocket chat, issue tracker with uploads to disk, SQL library | templates, reverse proxy, OAuth |
 | Docs | this reference, getting started, cookbook, benchmarks, API stability, migration | per-topic guides |
 
@@ -422,8 +439,7 @@ last value of a header the callback set again with `out.add_header`. `MapRespons
 `yawl.serve_until(app, port, config, stop)` binds to loopback and returns after the shared
 `server.Stop` is requested and active workers have finished their current requests. The auth example exposes an
 authenticated stop endpoint. `Timeout` changes the status of a late buffered response after the handler
-returns (see Panics and slow handlers). TLS termination and automatic extractor injection are outside
-the package scope.
+returns (see Panics and slow handlers). Automatic extractor injection is outside the package scope.
 
 CORS preflight checks the buffered route selected by the requested method, and validates the origin
 and requested header names before permitting it. Buffered 429 responses from the rate layer carry

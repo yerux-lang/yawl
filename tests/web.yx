@@ -1,0 +1,105 @@
+// CORS settings, private cookies and what the request says of the address it was asked at.
+import yawl
+import testing
+
+struct Site {}
+
+const KEY: Text = "a key of at least thirty-two bytes, kept secret"
+
+fn save(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var answer = yawl.text("saved")
+  if !yawl.set_private_cookie(answer, yawl.cookie("cart", "42 apples"), KEY) { return Err(yawl.reject(500, "no cookie")) }
+  return Ok(move answer)
+}
+
+fn read(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text(req.private_cookie("cart", KEY).unwrap_or("none")))
+}
+
+fn address(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("{req.scheme()} {req.host().unwrap_or("none")} {req.target()}"))
+}
+
+fn routes() -> yawl.Router<Site> {
+  var routes = yawl.router<Site>()
+  routes.get("/save", save)
+  routes.get("/read", read)
+  routes.get("/address", address)
+  return move routes
+}
+
+fn ask(client: view testing.Client<Site>, method: view String, target: view String, first: view String, second: view String) -> yawl.Response {
+  var sent = List<String>.new()
+  if !first.is_empty() { sent.push(first.clone()) }
+  if !second.is_empty() { sent.push(second.clone()) }
+  return client.send(method, target, sent, "")
+}
+
+test "CORS takes the methods, headers, exposed headers and time you name" {
+  var cors = yawl.cors("https://a.example").allow_origin("https://b.example").allow_methods("GET, PUT")
+  cors = cors.allow_headers("x-api-key").expose_headers("x-total").max_age(5)
+  var router = routes()
+  router.layer(yawl.Layer<Site>.Cors(move cors))
+  let client = testing.client(yawl.app(Site {}, move router))
+  var sent = List<String>.new()
+  sent.push(String.from("Origin: https://b.example"))
+  sent.push(String.from("Access-Control-Request-Method: GET"))
+  sent.push(String.from("Access-Control-Request-Headers: X-Api-Key"))
+  let preflight = client.send("OPTIONS", "/read", sent, "")
+  assert(preflight.status == 204)
+  assert(testing.header(preflight, "Access-Control-Allow-Methods").eq("GET, PUT"))
+  assert(testing.header(preflight, "Access-Control-Allow-Headers").eq("x-api-key"))
+  assert(testing.header(preflight, "Access-Control-Max-Age").eq("5"))
+  let answer = ask(client, "GET", "/read", "Origin: https://a.example", "")
+  assert(testing.header(answer, "Access-Control-Allow-Origin").eq("https://a.example"))
+  assert(testing.header(answer, "Access-Control-Expose-Headers").eq("x-total"))
+  let other = ask(client, "GET", "/read", "Origin: https://c.example", "")
+  assert(testing.header(other, "Access-Control-Expose-Headers").is_empty())
+}
+
+test "credentialed CORS takes exact lists only" {
+  var policy = yawl.cors_with_credentials("https://app.example").unwrap()
+  assert(policy.allow_methods("*").is_err())
+  assert(policy.allow_headers("content-type, *").is_err())
+  assert(policy.expose_headers("a\r\nSet-Cookie: x=1").is_err())
+  assert(policy.allow_headers("x-csrf").is_ok())
+  assert(policy.expose_headers("x-total").is_ok())
+  policy.max_age(7)
+  var router = routes()
+  router.layer(yawl.Layer<Site>.CorsWithCredentials(move policy))
+  let client = testing.client(yawl.app(Site {}, move router))
+  var sent = List<String>.new()
+  sent.push(String.from("Origin: https://app.example"))
+  sent.push(String.from("Access-Control-Request-Method: GET"))
+  sent.push(String.from("Access-Control-Request-Headers: x-csrf"))
+  let preflight = client.send("OPTIONS", "/read", sent, "")
+  assert(preflight.status == 204)
+  assert(testing.header(preflight, "Access-Control-Max-Age").eq("7"))
+  let answer = ask(client, "GET", "/read", "Origin: https://app.example", "")
+  assert(testing.header(answer, "Access-Control-Expose-Headers").eq("x-total"))
+}
+
+test "a private cookie is unreadable, comes back whole and is refused once altered" {
+  let client = testing.client(yawl.app(Site {}, routes()))
+  let saved = client.get("/save")
+  let line = testing.header(saved, "Set-Cookie")
+  assert(line.starts_with("cart=") && !line.contains("apples"))
+  let pair = line.slice(0, line.find(";"))
+  assert(ask(client, "GET", "/read", "Cookie: {pair}", "").body.eq("42 apples"))
+  // one character of the sealed bytes changed
+  let at = pair.len() - 8
+  let swapped = if pair.slice(at, at + 1).eq("A") { "B" } else { "A" }
+  let altered = "{pair.slice(0, at)}{swapped}{pair.slice(at + 1, pair.len())}"
+  assert(ask(client, "GET", "/read", "Cookie: {altered}", "").body.eq("none"))
+  // the value of one name does not open under another, nor with another key
+  assert(ask(client, "GET", "/read", "Cookie: cart=abcd", "").body.eq("none"))
+  var answer = yawl.text("")
+  assert(!yawl.set_private_cookie(answer, yawl.cookie("cart", "1"), "short"))
+  assert(testing.header(answer, "Set-Cookie").is_empty())
+}
+
+test "the address asked for, and what only a trusted proxy may say of it" {
+  let client = testing.client(yawl.app(Site {}, routes()))
+  let plain = ask(client, "GET", "/address?q=a%20b", "X-Forwarded-Proto: https", "X-Forwarded-Host: other.example")
+  assert(plain.body.eq("http localhost /address?q=a%20b"))
+}

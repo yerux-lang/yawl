@@ -233,6 +233,36 @@ pub fn set_cookie(answer: mut Response, c: view Cookie) -> Bool {
   }
 }
 
+// the 32-byte key of one private cookie: each name has its own, so a value cannot be moved to another cookie
+fn private_key(key: view String, name: view String) -> String {
+  return crypto.hkdf_sha256_expand(crypto.hkdf_sha256_extract("yawl private cookie", key), name, 32)
+}
+
+/// As `set_cookie`, with the value encrypted and authenticated (ChaCha20-Poly1305): the browser can neither read
+/// nor change it, and `req.private_cookie(name, key)` gets it back. `key` is a secret of at least 32 bytes that stays
+/// the same across restarts. False, and nothing added, for a shorter key, for what `set_cookie` refuses, or for a
+/// value too long for a cookie (about 3000 bytes).
+pub fn set_private_cookie(answer: mut Response, c: view Cookie, key: view String) -> Bool {
+  if key.len() < 32 { return false }
+  let random = match crypto.random_bytes(12) {
+    Ok(bytes) => { move bytes }
+    Err(_) => { return false }
+  }
+  var wire = String.new()
+  for i in 0..random.len() { wire.push_byte(random.at(i).to_int()) }
+  let sealed = crypto.chacha20_poly1305_seal(private_key(key, c.name), wire, c.name, c.value)
+  wire.push_str(sealed)
+  let value = base64.encode(wire)
+  if value.len() > 4096 { return false }
+  match cookie_line(c, value, c.max_age) {
+    Some(line) => {
+      server.add_header(answer, "Set-Cookie", line)
+      return true
+    }
+    None => { return false }
+  }
+}
+
 /// Asks the browser to forget a cookie: send the same `path` (and domain) it was set with.
 pub fn clear_cookie(answer: mut Response, c: view Cookie) -> Bool {
   match cookie_line(c, "", Some(0)) {
@@ -296,6 +326,19 @@ pub struct Request {
   matched: String,
   /// what a middleware leaves for the handler
   extensions: Map<String, String>,
+  /// the path and query string as they arrived
+  target: String,
+}
+
+// a name or an address, with an optional port: nothing that would change the meaning of an address built with it
+fn valid_host(host: view String) -> Bool {
+  if host.is_empty() || host.len() > 255 { return false }
+  for i in 0..host.len() {
+    let b = host.byte(i)
+    let letter = b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122
+    if !letter && b != 45 && b != 46 && b != 58 && b != 91 && b != 93 && b != 95 { return false }
+  }
+  return true
 }
 
 fn lookup(pairs: view List < (String, String) >, name: view String) -> Option<String> {
@@ -386,6 +429,34 @@ impl Request {
     return None
   }
 
+  /// The path and query string as the client sent them, still percent-encoded: "/search?q=a%20b".
+  fn target(view self) -> String { return self.target.clone() }
+
+  /// The host the client asked for, with its port if it named one ("shop.example", "localhost:3000"): from
+  /// `X-Forwarded-Host` of a proxy named by `Router.trust_proxies`, else from `Host`. None when it is missing or is
+  /// not a host. Whoever can reach the server directly chooses it: check it against your own names before putting it
+  /// in a link you send by mail.
+  fn host(view self) -> Option<String> {
+    var found = lookup(self.headers, ":forwarded-host")
+    if found.is_none() { found = self.header("host") }
+    match move found {
+      Some(value) => { if valid_host(value) { return Some(move value) } }
+      None => {}
+    }
+    return None
+  }
+
+  /// "https" or "http": what a trusted proxy says in `X-Forwarded-Proto`, else whether this server speaks TLS
+  /// (`yawl.secure.serve_tls`).
+  fn scheme(view self) -> String {
+    match lookup(self.headers, ":forwarded-proto") {
+      Some(value) => { return move value }
+      None => {}
+    }
+    if lookup(self.headers, ":tls").is_some() { return String.from("https") }
+    return String.from("http")
+  }
+
   /// The IP address of the client end of the connection ("203.0.113.7", "::1"); None in the test client. Behind a
   /// reverse proxy it is the proxy's address, unless `Router.trust_proxies` names the proxy.
   fn remote_addr(view self) -> Option<String> {
@@ -411,6 +482,22 @@ impl Request {
   fn signed_cookie(view self, name: view String, key: view String) -> Option<String> {
     let raw = self.raw()
     return server.signed_session_cookie(raw, name, key)
+  }
+
+  /// What `set_private_cookie` sent under `name` with this `key`; None when it is missing, altered, of another name
+  /// or made with another key.
+  fn private_cookie(view self, name: view String, key: view String) -> Option<String> {
+    if key.len() < 32 { return None }
+    let raw = self.raw()
+    let sent = match server.cookie(raw, name) { Some(value) => { move value } None => { return None } }
+    let bytes = match base64.decode_bytes(sent) { Ok(value) => { move value } Err(_) => { return None } }
+    if bytes.len() < 28 { return None }
+    var nonce = String.new()
+    var sealed = String.new()
+    for i in 0..bytes.len() {
+      if i < 12 { nonce.push_byte(bytes.at(i).to_int()) } else { sealed.push_byte(bytes.at(i).to_int()) }
+    }
+    return crypto.chacha20_poly1305_open(private_key(key, name), nonce, name, sealed)
   }
 
   /// The id the `RequestId` layer gave to this request, "" without the layer.
@@ -819,7 +906,7 @@ pub enum Target<S> {
 }
 
 /// Which origins a browser may call from.
-pub struct CorsRules { origins: List<String>, methods: String, headers: String, max_age_s: Int }
+pub struct CorsRules { origins: List<String>, methods: String, headers: String, expose: String, max_age_s: Int }
 
 pub fn cors(origin: view String) -> CorsRules {
   var origins = List<String>.new()
@@ -828,7 +915,56 @@ pub fn cors(origin: view String) -> CorsRules {
     origins: move origins,
     methods: String.from("GET, HEAD, POST, PUT, PATCH, DELETE"),
     headers: String.from("content-type, authorization"),
+    expose: String.new(),
     max_age_s: 600,
+  }
+}
+
+// a list that goes into a header field: no control byte can reach it
+fn header_list(value: view String) -> Bool {
+  for i in 0..value.len() {
+    let b = value.byte(i)
+    if b < 32 || b == 127 { return false }
+  }
+  return true
+}
+
+impl CorsRules {
+  /// Accepts one more origin.
+  fn allow_origin(self, origin: view String) -> CorsRules {
+    var out = move self
+    if header_list(origin) { out.origins.push(origin.clone()) }
+    return move out
+  }
+
+  /// Replaces the methods a page may use ("GET, POST"); by default all but `OPTIONS`.
+  fn allow_methods(self, methods: view String) -> CorsRules {
+    var out = move self
+    if header_list(methods) { out.methods = methods.clone() }
+    return move out
+  }
+
+  /// Replaces the request headers a page may send ("content-type, x-api-key"); by default `content-type` and
+  /// `authorization`, so a header of your own has to be named here or the preflight is refused.
+  fn allow_headers(self, headers: view String) -> CorsRules {
+    var out = move self
+    if header_list(headers) { out.headers = headers.clone() }
+    return move out
+  }
+
+  /// The answer headers a script of another origin may read ("x-total-count, etag"); by default the browser shows
+  /// it only the basic ones.
+  fn expose_headers(self, headers: view String) -> CorsRules {
+    var out = move self
+    if header_list(headers) { out.expose = headers.clone() }
+    return move out
+  }
+
+  /// How long the browser may remember a preflight, in seconds (600).
+  fn max_age(self, seconds: Int) -> CorsRules {
+    var out = move self
+    out.max_age_s = if seconds < 0 { 0 } else { seconds }
+    return move out
   }
 }
 
@@ -849,6 +985,32 @@ impl CorsWithCredentials {
     self.rules.origins.push(origin.clone())
     return Ok(true)
   }
+
+  /// As `CorsRules.allow_methods`. A wildcard is refused: browsers do not honour it with credentials.
+  fn allow_methods(mut self, methods: view String) -> Result<Bool, String> {
+    self.rules.methods = credential_list(methods)?
+    return Ok(true)
+  }
+
+  /// As `CorsRules.allow_headers`, without wildcard.
+  fn allow_headers(mut self, headers: view String) -> Result<Bool, String> {
+    self.rules.headers = credential_list(headers)?
+    return Ok(true)
+  }
+
+  /// As `CorsRules.expose_headers`, without wildcard.
+  fn expose_headers(mut self, headers: view String) -> Result<Bool, String> {
+    self.rules.expose = credential_list(headers)?
+    return Ok(true)
+  }
+
+  /// As `CorsRules.max_age`.
+  fn max_age(mut self, seconds: Int) { self.rules.max_age_s = if seconds < 0 { 0 } else { seconds } }
+}
+
+fn credential_list(value: view String) -> Result<String, String> {
+  if !header_list(value) || value.contains("*") { return Err(String.from("credentialed CORS takes an exact list, without wildcard")) }
+  return Ok(value.clone())
 }
 
 fn valid_credential_origin(origin: view String) -> Bool {
@@ -994,6 +1156,19 @@ fn forwarded(headers: mut List < (String, String) >, proxies: view List<Network>
     }
   }
   if peer < 0 || !trusted(headers.at(peer).1, proxies) { return }
+  // of several values, the last is the one the nearest proxy wrote
+  var proto = String.new()
+  var host = String.new()
+  for i in 0..headers.len() {
+    let name = headers.at(i).0.to_lower()
+    if name.eq("x-forwarded-proto") || name.eq("x-forwarded-host") {
+      let parts = headers.at(i).1.split(",")
+      let last = String.from(parts.at(parts.len() - 1).trim())
+      if name.eq("x-forwarded-proto") { proto = last.to_lower() } else { host = move last }
+    }
+  }
+  if proto.eq("http") || proto.eq("https") { headers.push((String.from(":forwarded-proto"), move proto)) }
+  if !host.is_empty() { headers.push((String.from(":forwarded-host"), move host)) }
   var client = headers.at(peer).1.clone()
   var at = claimed.len() - 1
   while at >= 0 {
@@ -1003,6 +1178,12 @@ fn forwarded(headers: mut List < (String, String) >, proxies: view List<Network>
     at = at - 1
   }
   headers[peer] = (String.from(":remote-addr"), move client)
+}
+
+test "a host that would change an address built with it is not one" {
+  assert(valid_host("shop.example:8080"))
+  assert(valid_host("[::1]:3000"))
+  for wrong in ["", "evil.example/x", "a@b", "a b", "a?b", "a#b"] { assert(!valid_host(wrong)) }
 }
 
 test "a network holds the addresses that share its first bits" {
@@ -2098,6 +2279,7 @@ fn request_copy(req: view Request) -> Request {
   var extensions = Map<String, String>.new()
   for i in 0..req.extensions.keys.len() { extensions.insert(req.extensions.keys.at(i).clone(), req.extensions.vals.at(i).clone()) }
   return Request {
+    target: req.target.clone(),
     method: req.method.clone(),
     path: req.path.clone(),
     headers: copy_headers(req.headers),
@@ -2204,7 +2386,10 @@ fn allow(answer: mut Response, rules: view CorsRules, req: view Request) {
   server.add_header(answer, "Vary", "Origin")
   if !permits(req.method, rules.methods) { return }
   let origin = allowed_origin(rules, req)
-  if !origin.is_empty() { server.add_header(answer, "Access-Control-Allow-Origin", origin) }
+  if !origin.is_empty() {
+    server.add_header(answer, "Access-Control-Allow-Origin", origin)
+    if !rules.expose.is_empty() { server.add_header(answer, "Access-Control-Expose-Headers", rules.expose) }
+  }
 }
 
 fn allow_credentials(answer: mut Response, rules: view CorsRules, req: view Request) {
@@ -2214,6 +2399,7 @@ fn allow_credentials(answer: mut Response, rules: view CorsRules, req: view Requ
   if origin.is_empty() || origin.eq("*") { return }
   server.add_header(answer, "Access-Control-Allow-Origin", origin)
   server.add_header(answer, "Access-Control-Allow-Credentials", "true")
+  if !rules.expose.is_empty() { server.add_header(answer, "Access-Control-Expose-Headers", rules.expose) }
 }
 
 fn permits(value: view String, allowed: view String) -> Bool {
@@ -2415,12 +2601,14 @@ pub struct App<S> {
   /// open streams and WebSockets, each of which holds a worker
   held: Atomic<Int>,
   max_held: Int,
+  /// the connections are encrypted by this server
+  tls: Bool,
 }
 
 pub fn app<S>(state: S, routes: Router<S>) -> App<S> {
   var paths = server.router()
   for i in 0..routes.entries.len() { paths.add_owned(routes.entries.at(i).method, routes.entries.at(i).pattern, i) }
-  return App<S> { state: Shared.new(move state), table: Shared.new(move routes), paths: move paths, held: Atomic<Int>.new(0), max_held: 48 }
+  return App<S> { state: Shared.new(move state), table: Shared.new(move routes), paths: move paths, held: Atomic<Int>.new(0), max_held: 48, tls: false }
 }
 
 fn request_of(raw: view server.Request, query: List < (String, String) >, proxies: view List<Network>) -> Request {
@@ -2433,6 +2621,7 @@ fn request_of(raw: view server.Request, query: List < (String, String) >, proxie
     query: move query,
     matched: String.new(),
     extensions: Map<String, String>.new(),
+    target: raw.target.clone(),
   }
   if !proxies.is_empty() { forwarded(out.headers, proxies) }
   return move out
@@ -2776,6 +2965,16 @@ impl < S > App<S> {
   /// ordinary requests are still answered. One more gets 503, or is closed with 1013.
   fn limit_open(mut self, count: Int) { self.max_held = count }
 
+  /// Says that the connections reaching this application are encrypted by the server itself, so that
+  /// `req.scheme()` is "https". `yawl.secure.serve_tls` calls it.
+  fn behind_tls(mut self) { self.tls = true }
+
+  fn received(view self, raw: view server.Request, query: List < (String, String) >) -> Request {
+    var out = request_of(raw, move query, self.table.get().proxies)
+    if self.tls { out.headers.push((String.from(":tls"), String.from("1"))) }
+    return move out
+  }
+
   // the route of a request that asks, before calling, whether it may
   fn asked_about(view self, raw: view server.Request) -> Option<Int> {
     if !raw.method.eq("OPTIONS") || server.header(raw, "origin").is_none() { return None }
@@ -2852,7 +3051,7 @@ impl < S > server.Handler for App<S> {
           Socket(_) => {}
           _ => { return false }
         }
-        var req = request_of(raw, move query, self.table.get().proxies)
+        var req = self.received(raw, move query)
         set_match(req, found, self.table.get().entries.at(found.id).pattern)
         if !allowed_socket(self.table.get(), req) { return false }
         // anything but 101 is answered again by `handle`, with the refusal of the layer
@@ -2870,7 +3069,7 @@ impl < S > server.Handler for App<S> {
     }
     match self.paths.route(raw) {
       Found(found) => {
-        var req = request_of(raw, move query, self.table.get().proxies)
+        var req = self.received(raw, move query)
         set_match(req, found, self.table.get().entries.at(found.id).pattern)
         if !self.identify(req, found.id) { return }
         match self.table.get().entries.at(found.id).target {
@@ -2916,7 +3115,7 @@ impl < S > server.Handler for App<S> {
     match self.paths.route(raw) {
       Found(found) => {
         let entry = self.table.get().entries.at(found.id)
-        var req = request_of(raw, move query, self.table.get().proxies)
+        var req = self.received(raw, move query)
         set_match(req, found, entry.pattern)
         match entry.target {
           Stream(handler) => {
@@ -2953,7 +3152,7 @@ impl < S > server.Handler for App<S> {
       Ok(pairs) => { move pairs }
       Err(problem) => { return server.text(400, problem) }
     }
-    var req = request_of(raw, move query, self.table.get().proxies)
+    var req = self.received(raw, move query)
     match self.asked_about(raw) {
       Some(entry) => {
         match preflight(self.table.get(), self.state.get(), entry, req) {
@@ -3002,8 +3201,8 @@ pub fn serve_until<S>(site: App<S>, port: Int, limits: view server.Config, stop:
 }
 
 /// As `serve_until`, on the address `host`: "0.0.0.0" accepts connections from other machines, as a container
-/// needs. There is no TLS: put a proxy that has it in front of anything reachable from outside, and name it with
-/// `Router.trust_proxies`.
+/// needs. No TLS here: put a proxy that has it in front of anything reachable from outside, and name it with
+/// `Router.trust_proxies`, or see `yawl.secure`.
 pub fn serve_at<S>(site: App<S>, host: view String, port: Int, limits: view server.Config, stop: view server.Stop) -> Int {
   if host.contains("/") || address_bytes(host).is_none() { print("not an IPv4 or IPv6 address: {host}"); return 2 }
   var address = match net.address("127.0.0.1", port) {

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- CORS can be configured: `allow_origin`, `allow_methods`, `allow_headers`, `expose_headers` and `max_age`, on
+  `cors(..)` and on `cors_with_credentials(..)` (exact lists only there).
+- Private cookies: `yawl.set_private_cookie` and `req.private_cookie` encrypt and authenticate a value
+  (ChaCha20-Poly1305), bound to the cookie's name.
+- `req.host()`, `req.scheme()` and `req.target()`; a proxy named by `trust_proxies` sets the first two with
+  `X-Forwarded-Host` and `X-Forwarded-Proto`.
+- `import yawl.secure`: `serve_tls` serves over TLS without a proxy (experimental, Linux x86-64; streams and
+  WebSockets answer 501 there).
+
 ## 1.5.0
 
 - `import yawl.database`: an SQLite file in the state of the application, with migrations, transactions, errors as

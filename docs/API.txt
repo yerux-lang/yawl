@@ -10,6 +10,8 @@ database: fn records(rows: view sqlite.Rows) -> json.Value
 database: fn rejection(problem: view sqlite.Error) -> yawl.Rejection
 database: fn run(connection: mut sqlite.Database, text: view String, args: view sqlite.Args) -> Result<Int, yawl.Rejection>
 database: struct Database
+secure: fn serve_tls<S>(site: yawl.App<S>, host: view String, port: Int, certificate: view String, key: view String, limits: view server.Config, stop: view server.Stop) -> Int
+secure: fn serve_tls_listener<S>(listener: view net.TcpListener, site: yawl.App<S>, certificate: view String, key: view String, limits: view server.Config, stop: view server.Stop) -> Result<Bool, String>
 testing: Client.fn cookie_line(view self) -> String
 testing: Client.fn delete(view self, target: view String) -> server.Response
 testing: Client.fn get(view self, target: view String) -> server.Response
@@ -57,7 +59,16 @@ yawl: Cookie.fn path(self, path: view String) -> Cookie
 yawl: Cookie.fn same_site(self, mode: view String) -> Cookie
 yawl: Cookie.fn script_readable(self) -> Cookie
 yawl: Cookie.fn secure(self) -> Cookie
+yawl: CorsRules.fn allow_headers(self, headers: view String) -> CorsRules
+yawl: CorsRules.fn allow_methods(self, methods: view String) -> CorsRules
+yawl: CorsRules.fn allow_origin(self, origin: view String) -> CorsRules
+yawl: CorsRules.fn expose_headers(self, headers: view String) -> CorsRules
+yawl: CorsRules.fn max_age(self, seconds: Int) -> CorsRules
+yawl: CorsWithCredentials.fn allow_headers(mut self, headers: view String) -> Result<Bool, String>
+yawl: CorsWithCredentials.fn allow_methods(mut self, methods: view String) -> Result<Bool, String>
 yawl: CorsWithCredentials.fn allow_origin(mut self, origin: view String) -> Result<Bool, String>
+yawl: CorsWithCredentials.fn expose_headers(mut self, headers: view String) -> Result<Bool, String>
+yawl: CorsWithCredentials.fn max_age(mut self, seconds: Int)
 yawl: Event.fn comment(self, text: view String) -> Event
 yawl: Event.fn data(self, data: view String) -> Event
 yawl: Event.fn encode(view self) -> String
@@ -114,6 +125,7 @@ yawl: Request.fn cookie(view self, name: view String) -> Option<String>
 yawl: Request.fn expired(view self) -> Bool
 yawl: Request.fn form(view self) -> Result < List < (String, String) >, Rejection >
 yawl: Request.fn header(view self, name: view String) -> Option<String>
+yawl: Request.fn host(view self) -> Option<String>
 yawl: Request.fn in_memory(view self) -> Result<Bool, Rejection>
 yawl: Request.fn json_body(view self) -> Result<json.Value, Rejection>
 yawl: Request.fn json_fields(view self) -> Result < List < (String, String) >, Rejection >
@@ -124,6 +136,7 @@ yawl: Request.fn multipart(view self) -> Result<List<server.Part>, Rejection>
 yawl: Request.fn multipart_form(view self) -> Result<Multipart, Rejection>
 yawl: Request.fn param(view self, name: view String) -> Result<String, Rejection>
 yawl: Request.fn param_int(view self, name: view String) -> Result<Int, Rejection>
+yawl: Request.fn private_cookie(view self, name: view String, key: view String) -> Option<String>
 yawl: Request.fn query_all(view self, name: view String) -> List<String>
 yawl: Request.fn query_int(view self, name: view String) -> Result<Option<Int>, Rejection>
 yawl: Request.fn query_param(view self, name: view String) -> Option<String>
@@ -131,8 +144,10 @@ yawl: Request.fn raw(view self) -> server.Request
 yawl: Request.fn remaining_ms(view self) -> Option<Int>
 yawl: Request.fn remote_addr(view self) -> Option<String>
 yawl: Request.fn request_id(view self) -> String
+yawl: Request.fn scheme(view self) -> String
 yawl: Request.fn signed_cookie(view self, name: view String, key: view String) -> Option<String>
 yawl: Request.fn subject(view self) -> Result<String, Rejection>
+yawl: Request.fn target(view self) -> String
 yawl: Router.fn allow_socket_origin(mut self, origin: view String)
 yawl: Router.fn any(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn auto_options(mut self)
@@ -205,6 +220,7 @@ yawl: fn serve_listener<S>(listener: view net.TcpListener, site: App<S>, limits:
 yawl: fn serve_until<S>(site: App<S>, port: Int, limits: view server.Config, stop: view server.Stop) -> Int
 yawl: fn serve_with<S>(site: App<S>, port: Int, limits: server.Config) -> Int
 yawl: fn set_cookie(answer: mut Response, c: view Cookie) -> Bool
+yawl: fn set_private_cookie(answer: mut Response, c: view Cookie, key: view String) -> Bool
 yawl: fn set_signed_cookie(answer: mut Response, name: view String, value: view String, key: view String) -> Bool
 yawl: fn stack<S>() -> Stack<S>
 yawl: fn start_stream(out: mut server.Stream, req: view Request, status: Int, content_type: view String) -> Bool

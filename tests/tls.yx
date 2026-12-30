@@ -1,0 +1,90 @@
+// HTTPS served by the application itself, over real connections, with a certificate made for each run (needs the
+// `openssl` command).
+import yawl
+import secure
+import std.http.server
+import std.crypto
+import std.env
+import std.fs
+import std.https
+import std.net
+import std.process
+import std.tls
+
+struct Site {}
+
+fn who(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  return Ok(yawl.text("{req.scheme()} {req.host().unwrap_or("none")} {req.remote_addr().unwrap_or("none")}"))
+}
+
+fn lines(site: view Site, req: view yawl.Request, out: mut server.Stream) {
+  if out.start(200, "text/plain") { let _ = out.send("x") }
+}
+
+fn site() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get("/who", who)
+  routes.get_stream("/lines", lines)
+  return yawl.app(Site {}, move routes)
+}
+
+// a folder with cert.pem and key.pem for localhost
+fn certificate() -> String {
+  let folder = "{env.temp_dir()}/yawl-tls-{crypto.random_hex(8).unwrap()}"
+  let made = fs.create_dir_all(folder).unwrap()
+  var args = List<String>.new()
+  for one in ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"] {
+    args.push(String.from(one))
+  }
+  args.push(String.from("-keyout"))
+  args.push("{folder}/key.pem")
+  args.push(String.from("-out"))
+  args.push("{folder}/cert.pem")
+  let status = process.run_quiet("openssl", args).unwrap()
+  assert(fs.metadata("{folder}/cert.pem").is_ok())
+  return "{folder}"
+}
+
+fn ask(folder: view String, port: Int, path: view String) -> String {
+  var trusting = tls.config()
+  trusting.ca_file = "{folder}/cert.pem"
+  let address = net.address("127.0.0.1", port).unwrap()
+  let answer = https.request(address, "localhost", "GET", path, List < (String, String) >.new(), "", trusting).unwrap()
+  return "{answer.status} {answer.body}"
+}
+
+test "the application answers over TLS and knows it, and a stream says it cannot" {
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  let limits = yawl.config()
+  let folder = certificate()
+  var seen = String.new()
+  var streamed = String.new()
+  scope {
+    let served = site()
+    let chain = "{folder}/cert.pem"
+    let secret = "{folder}/key.pem"
+    let theirs = stop.share()
+    let serving = spawn move || {
+      let done = secure.serve_tls_listener(listener, move served, chain, secret, limits, theirs)
+    }
+    seen = ask(folder, port, "/who")
+    streamed = ask(folder, port, "/lines")
+    stop.request()
+  }
+  assert(seen.eq("200 https localhost 127.0.0.1"))
+  assert(streamed.starts_with("501 "))
+}
+
+test "certificate files that cannot be used are refused before serving" {
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let done = secure.serve_tls_listener(listener, site(), "missing.pem", "missing.pem", yawl.config(), server.stop_handle())
+  assert(done.is_err())
+}
+
+test "serve_tls gives 1 for what is not an address and for files it cannot use" {
+  let limits = yawl.config()
+  assert(secure.serve_tls(site(), "localhost", 0, "missing.pem", "missing.pem", limits, server.stop_handle()) == 1)
+  assert(secure.serve_tls(site(), "127.0.0.1", 0, "missing.pem", "missing.pem", limits, server.stop_handle()) == 1)
+}
