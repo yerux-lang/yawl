@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.7.0
+
 - Fixed: a stream or WebSocket handler that panics kept its worker slot; after 48 of them every stream, socket and
   file sent by `serve_files` answered "busy" until a restart.
 
