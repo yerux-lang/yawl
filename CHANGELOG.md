@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.6.0
+
 - `Layer.Deflate` compresses answers for a client that takes `deflate`; `Layer.Decompress` also reads deflate bodies.
 - `req.all_headers()` and `req.all_params()` give every header and every route parameter.
 - `yawl.pretty_json` answers indented JSON.

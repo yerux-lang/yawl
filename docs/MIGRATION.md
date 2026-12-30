@@ -19,6 +19,7 @@ Use Yerux 3.13.0 or newer: large files need `Config.spool_bodies` of `std.http.s
 | 1.3.0 | needs Yerux 3.11.0; streams send the headers of the layers with a plain `out.start` too | nothing |
 | 1.4.0 | needs Yerux 3.13.0; large uploads and downloads without the memory, trusted proxies, several credentialed origins | nothing |
 | 1.5.0 | SQLite in the application (`yawl.database`): migrations, transactions and HTTP errors | nothing |
+| 1.6.0 | CORS settings, private cookies, deflate, `req.all_headers` and `req.all_params` | nothing |
 
 ## New enum variants
 
