@@ -22,6 +22,7 @@ Use Yerux 3.13.0 or newer: large files need `Config.spool_bodies` of `std.http.s
 | 1.6.0 | CORS settings, private cookies, deflate, `req.all_headers` and `req.all_params` | nothing |
 | 1.7.0 | a panic in a stream or socket handler no longer keeps its worker slot | nothing |
 | 1.8.0 | REST resources, `Router.on`, content negotiation, streaming a reader, `yawl.protobuf` | nothing |
+| 1.9.0 | brotli and zstd answers, header logging with secrets hidden, typed headers | nothing |
 
 ## New enum variants
 

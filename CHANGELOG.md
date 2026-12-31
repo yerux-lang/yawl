@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.9.0
+
 - `Layer.Brotli` and `Layer.Zstd` compress answers for the clients that ask for them, with compressors of yawl's
   own (module `yawl.codecs`).
 - `Layer.TraceHeaders` logs the headers of each request with the secret ones hidden; `yawl.header_log` does the same
