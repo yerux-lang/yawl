@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `Layer.Brotli` and `Layer.Zstd` compress answers for the clients that ask for them, with compressors of yawl's
+  own (module `yawl.codecs`).
+- `Layer.TraceHeaders` logs the headers of each request with the secret ones hidden; `yawl.header_log` does the same
+  for a log of yours.
+- `yawl.TypedHeader` and `req.typed_header`: a header read into a type of yours.
+
 ## 1.8.0
 
 - `Router.resource` with `yawl.resource()`: the routes of a collection at once. `Router.on("GET,DELETE", ..)`,

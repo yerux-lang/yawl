@@ -11,6 +11,7 @@
 //   }
 //
 // The router is built once and shared by the workers: handlers and middleware are `shared fn` values.
+import codecs
 import std.base64
 import std.compress
 import std.crypto
@@ -340,6 +341,13 @@ pub fn rejection_from_errors(errors: validation.Errors) -> Rejection {
 
 // ───────────────────────── the request ─────────────────────────
 
+/// A header with a type of your own, like axum-extra's `TypedHeader`: say its name and how to read its value, and
+/// `req.typed_header(Kind { .. })` gives it, or the rejection. The value passed in is only there to name the type.
+pub trait TypedHeader {
+  fn header_name(view self) -> String
+  fn parse_header(view self, value: view String) -> Option<Self>
+}
+
 pub struct Request {
   method: String,
   path: String,
@@ -443,6 +451,20 @@ impl Request {
       if self.headers.at(i).0.to_lower().eq(wanted) { return Some(self.headers.at(i).1.clone()) }
     }
     return None
+  }
+
+  /// The header `kind` names, parsed by it (the first of that name). 400 when it is missing or does not parse.
+  fn typed_header<H: TypedHeader>(view self, kind: view H) -> Result<H, Rejection> {
+    let name = kind.header_name()
+    match self.header(name) {
+      Some(value) => {
+        match kind.parse_header(value) {
+          Some(parsed) => { return Ok(move parsed) }
+          None => { return Err(reject(400, "invalid header {name}")) }
+        }
+      }
+      None => { return Err(reject(400, "missing header {name}")) }
+    }
   }
 
   /// Every header as it arrived, in order, names as the client wrote them and repeated ones each time; `header` is
@@ -1585,6 +1607,14 @@ pub enum Layer<S> {
   /// As `Gzip` with `Content-Encoding: deflate` (the zlib format), for a client that takes it. With both layers the
   /// inner one wins.
   Deflate,
+  /// As `Deflate` with `Content-Encoding: br` (Brotli), which browsers ask for over HTTPS and on the local host.
+  Brotli,
+  /// As `Deflate` with `Content-Encoding: zstd` (Zstandard). With several of these layers the innermost one the
+  /// client takes wins.
+  Zstd,
+  /// As `Trace`, followed by the headers of the request. `Authorization`, `Proxy-Authorization`, `Cookie`,
+  /// `X-Api-Key`, `X-Csrf-Token` and the names given here are written as `***`.
+  TraceHeaders(List<String>),
   /// Reads a request body sent with `Content-Encoding: gzip` or `deflate` (415 for another encoding, 400 for a broken
   /// stream, and for a deflate one that is over the number) and gives the handler the plain bytes. The number is the most plain bytes accepted (413 beyond it): the size of the
   /// compressed body is limited by the server, so give this the same limit as the body.
@@ -2321,12 +2351,39 @@ fn zlib(data: view String) -> String {
   return move out
 }
 
-// `deflate` in an `Accept-Encoding`, unless its weight is zero
-fn takes_deflate(value: view String) -> Bool {
+/// The headers of a request on one line, "[name: value] [name: value]", with the secret ones and those in
+/// `sensitive` written as `***`; control characters become spaces, so a value cannot forge a line of a log.
+pub fn header_log(headers: view List < (String, String) >, sensitive: view List<String>) -> String {
+  let secret = ["authorization", "proxy-authorization", "cookie", "x-api-key", "x-csrf-token"]
+  var out = String.new()
+  for i in 0..headers.len() {
+    let name = headers.at(i).0.to_lower()
+    var hidden = false
+    for k in 0..5 {
+      if name.eq(secret[k]) { hidden = true }
+    }
+    for k in 0..sensitive.len() {
+      if name.eq(sensitive.at(k).to_lower()) { hidden = true }
+    }
+    if i > 0 { out.push_str(" ") }
+    out.push_str("[{name}: ")
+    if hidden {
+      out.push_str("***")
+    } else {
+      let value = headers.at(i).1.clone()
+      for k in 0..value.len() { out.push_byte(if value.byte(k) < 32 || value.byte(k) == 127 { 32 } else { value.byte(k) }) }
+    }
+    out.push_str("]")
+  }
+  return move out
+}
+
+// `coding` in an `Accept-Encoding`, unless its weight is zero
+fn takes(value: view String, coding: view String) -> Bool {
   let parts = value.to_lower().split(",")
   for i in 0..parts.len() {
     let pieces = parts.at(i).split(";")
-    if !pieces.at(0).trim().eq("deflate") { continue }
+    if !pieces.at(0).trim().eq(coding) { continue }
     if pieces.len() < 2 { return true }
     let weight = String.from(pieces.at(1).trim())
     return !(weight.eq("q=0") || weight.eq("q=0.0") || weight.eq("q=0.00") || weight.eq("q=0.000"))
@@ -2335,10 +2392,11 @@ fn takes_deflate(value: view String) -> Bool {
 }
 
 // the rules of `server.gzip_response`: text of 256 bytes or more that is not encoded already
-fn deflate_response(req: view Request, answer: mut Response) {
-  if answer.body.len() < 256 { return }
+fn pack_response(req: view Request, answer: mut Response, coding: view String) {
+  // the zstd frame says its whole size, and a browser accepts at most 8 MiB
+  if answer.body.len() < 256 || answer.body.len() > 8388608 { return }
   match req.header("accept-encoding") {
-    Some(value) => { if !takes_deflate(value) { return } }
+    Some(value) => { if !takes(value, coding) { return } }
     None => { return }
   }
   var kind = String.new()
@@ -2348,8 +2406,12 @@ fn deflate_response(req: view Request, answer: mut Response) {
     if name.eq("content-type") { kind = answer.headers.at(i).1.to_lower() }
   }
   if !(kind.starts_with("text/") || kind.contains("json") || kind.contains("javascript") || kind.contains("xml")) { return }
-  answer.body = zlib(answer.body)
-  server.add_header(answer, "Content-Encoding", "deflate")
+  if coding.eq("br") {
+    answer.body = codecs.brotli(answer.body)
+  } else {
+    if coding.eq("zstd") { answer.body = codecs.zstd(answer.body) } else { answer.body = zlib(answer.body) }
+  }
+  server.add_header(answer, "Content-Encoding", coding)
   server.add_header(answer, "Vary", "Accept-Encoding")
 }
 
@@ -2513,6 +2575,23 @@ fn through<S>(table: view Router<S>, state: view S, req: mut Request, rest: view
       if (socket || !reads) && cross_site(req, trusted) { return server.text(403, "cross-site request refused") }
       return step(table, state, req, rest)
     }
+    Brotli => {
+      var answer = step(table, state, req, rest)
+      pack_response(req, answer, "br")
+      return move answer
+    }
+    Zstd => {
+      var answer = step(table, state, req, rest)
+      pack_response(req, answer, "zstd")
+      return move answer
+    }
+    TraceHeaders(sensitive) => {
+      let started = time.monotonic_ns()
+      let sent = header_log(req.headers, sensitive)
+      let answer = step(table, state, req, rest)
+      print("{req.method} {req.path} -> {answer.status} in {(time.monotonic_ns() - started) / 1000000} ms {sent}")
+      return move answer
+    }
     Gzip => {
       var answer = step(table, state, req, rest)
       let raw = req.raw()
@@ -2521,7 +2600,7 @@ fn through<S>(table: view Router<S>, state: view S, req: mut Request, rest: view
     }
     Deflate => {
       var answer = step(table, state, req, rest)
-      deflate_response(req, answer)
+      pack_response(req, answer, "deflate")
       return move answer
     }
     SetHeader(name, value) => {

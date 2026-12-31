@@ -1,0 +1,13 @@
+import codecs
+import std.fs
+import std.env
+
+// writes FILE.br and FILE.zst for each file named
+fn main() {
+  let args = env.args()
+  for i in 1..args.len() {
+    let data = fs.read_to_string(args.at(i)).unwrap()
+    fs.write("{args.at(i)}.br", codecs.brotli(data)).unwrap()
+    fs.write("{args.at(i)}.zst", codecs.zstd(data)).unwrap()
+  }
+}

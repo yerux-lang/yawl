@@ -1,3 +1,5 @@
+codecs: fn brotli(data: view String) -> String
+codecs: fn zstd(data: view String) -> String
 database: Database.fn connect(view self) -> Result<sqlite.Database, yawl.Rejection>
 database: Database.fn execute(view self, text: view String, args: view sqlite.Args) -> Result<Int, yawl.Rejection>
 database: Database.fn insert(view self, text: view String, args: view sqlite.Args) -> Result<Int, yawl.Rejection>
@@ -98,6 +100,7 @@ yawl: Gate.fn leave(view self)
 yawl: IntoResponse.fn into_response(self) -> Response
 yawl: Layer.Bearer(shared fn(view S, view String) -> Option<String>)
 yawl: Layer.BodyLimit(Int)
+yawl: Layer.Brotli
 yawl: Layer.CatchPanic
 yawl: Layer.CatchPanicWith(shared fn(view S, view Request, view recover.PanicInfo) -> Response)
 yawl: Layer.ClientRate(Shared<ClientLimits>)
@@ -121,8 +124,10 @@ yawl: Layer.SetHeader(String, String)
 yawl: Layer.SetRequestHeader(String, String)
 yawl: Layer.Timeout(Int)
 yawl: Layer.Trace
+yawl: Layer.TraceHeaders(List<String>)
 yawl: Layer.Validate(shared fn(view S, view Request) -> Result<Bool, Rejection>)
 yawl: Layer.When(shared fn(view S, view Request) -> Bool, List<Layer<S>>)
+yawl: Layer.Zstd
 yawl: Multipart.fn field(view self, name: view String) -> Option<String>
 yawl: Multipart.fn file(view self, name: view String) -> Result<server.Part, Rejection>
 yawl: Next.fn run(view self, state: view S, req: mut Request) -> Response
@@ -175,6 +180,7 @@ yawl: Request.fn scheme(view self) -> String
 yawl: Request.fn signed_cookie(view self, name: view String, key: view String) -> Option<String>
 yawl: Request.fn subject(view self) -> Result<String, Rejection>
 yawl: Request.fn target(view self) -> String
+yawl: Request.fn typed_header<H: TypedHeader>(view self, kind: view H) -> Result<H, Rejection>
 yawl: Request.fn user_agent(view self) -> Option<String>
 yawl: Resource.fn create(self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) -> Resource<S>
 yawl: Resource.fn destroy(self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) -> Resource<S>
@@ -219,6 +225,8 @@ yawl: Stack.fn append(self, other: Stack<S>) -> Stack<S>
 yawl: Stack.fn option(self, layer: Option<Layer<S>>) -> Stack<S>
 yawl: Stack.fn when(self, check: shared fn(view S, view Request) -> Bool, other: Stack<S>) -> Stack<S>
 yawl: Stack.fn with(self, layer: Layer<S>) -> Stack<S>
+yawl: TypedHeader.fn header_name(view self) -> String
+yawl: TypedHeader.fn parse_header(view self, value: view String) -> Option<Self>
 yawl: enum Layer
 yawl: fn app<S>(state: S, routes: Router<S>) -> App<S>
 yawl: fn attachment(filename: view String, content_type: view String, body: view String) -> Response
@@ -233,6 +241,7 @@ yawl: fn empty(code: Int) -> Response
 yawl: fn event() -> Event
 yawl: fn fail<E: IntoResponse>(error: E) -> Rejection
 yawl: fn header(answer: mut Response, name: view String, value: view String)
+yawl: fn header_log(headers: view List < (String, String) >, sensitive: view List<String>) -> String
 yawl: fn html(body: view String) -> Response
 yawl: fn internal_error(detail: view String) -> Rejection
 yawl: fn json_lines(values: view List<json.Value>) -> Response
@@ -288,3 +297,4 @@ yawl: struct Resource
 yawl: struct Router
 yawl: struct Stack
 yawl: trait IntoResponse
+yawl: trait TypedHeader

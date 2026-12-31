@@ -1,0 +1,79 @@
+// Brotli and Zstandard layers, logged headers and typed headers. The compressed bytes are checked against the
+// decoders of other programs by tools/codecs_test.sh.
+import yawl
+import testing
+
+struct Site {}
+
+struct Version { number: Int }
+
+impl yawl.TypedHeader for Version {
+  fn header_name(view self) -> String { return String.from("X-Version") }
+  fn parse_header(view self, value: view String) -> Option<Version> {
+    var number = 0
+    if !value.parse_int(number) { return None }
+    return Some(Version { number: number })
+  }
+}
+
+fn long_text() -> String {
+  var out = String.new()
+  for i in 0..400 { out.push_str("yawl serves {i} ") }
+  return move out
+}
+
+fn version(_site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let found = req.typed_header(Version { number: 0 })?
+  return Ok(yawl.text("{found.number}"))
+}
+
+fn site() -> yawl.App<Site> {
+  var routes = yawl.router<Site>()
+  routes.get("/br", |site: view Site, req: mut yawl.Request| Ok(yawl.text(long_text())))
+  routes.route_with(yawl.Layer<Site>.Brotli)
+  routes.get("/zstd", |site: view Site, req: mut yawl.Request| Ok(yawl.text(long_text())))
+  routes.route_with(yawl.Layer<Site>.Zstd)
+  routes.get("/version", version)
+  var hidden = List<String>.new()
+  hidden.push(String.from("x-secret"))
+  routes.route_with(yawl.Layer<Site>.TraceHeaders(move hidden))
+  return yawl.app(Site {}, move routes)
+}
+
+fn headers(line: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push(line.clone())
+  return move out
+}
+
+test "Brotli and Zstandard answer the clients that take them" {
+  let client = testing.client(site())
+  let br = client.send("GET", "/br", headers("Accept-Encoding: gzip, br"), "")
+  assert(testing.header(br, "Content-Encoding").eq("br"))
+  assert(br.body.len() < long_text().len() / 2)
+  let zstd = client.send("GET", "/zstd", headers("Accept-Encoding: zstd"), "")
+  assert(testing.header(zstd, "Content-Encoding").eq("zstd"))
+  assert(zstd.body.len() < long_text().len() / 2)
+  assert(zstd.body.byte(0) == 40 && zstd.body.byte(1) == 181 && zstd.body.byte(2) == 47 && zstd.body.byte(3) == 253)
+  let plain = client.send("GET", "/br", headers("Accept-Encoding: br;q=0"), "")
+  assert(testing.header(plain, "Content-Encoding").is_empty())
+  assert(plain.body.eq(long_text()))
+}
+
+test "a typed header is parsed by its type, and refused when missing or wrong" {
+  let client = testing.client(site())
+  assert(client.send("GET", "/version", headers("x-version: 7"), "").body.eq("7"))
+  assert(client.send("GET", "/version", headers("x-version: seven"), "").status == 400)
+  assert(client.get("/version").status == 400)
+}
+
+test "logged headers hide the secret ones" {
+  var sent = List < (String, String) >.new()
+  sent.push((String.from("Authorization"), String.from("Bearer abc")))
+  sent.push((String.from("Cookie"), String.from("sid=1")))
+  sent.push((String.from("X-Secret"), String.from("s")))
+  sent.push((String.from("Accept"), String.from("text/html\n")))
+  var hidden = List<String>.new()
+  hidden.push(String.from("x-secret"))
+  assert(yawl.header_log(sent, hidden).eq("[authorization: ***] [cookie: ***] [x-secret: ***] [accept: text/html ]"))
+}
