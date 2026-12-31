@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.8.0
+
 - `Router.resource` with `yawl.resource()`: the routes of a collection at once. `Router.on("GET,DELETE", ..)`,
   `has_routes`, `reset_fallback`, `on_failed_upgrade`.
 - `yawl.path_to` builds the path of a route from its values; `yawl.internal_error`; `yawl.stream_reader` sends an
