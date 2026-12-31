@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `Router.resource` with `yawl.resource()`: the routes of a collection at once. `Router.on("GET,DELETE", ..)`,
+  `has_routes`, `reset_fallback`, `on_failed_upgrade`.
+- `yawl.path_to` builds the path of a route from its values; `yawl.internal_error`; `yawl.stream_reader` sends an
+  open file as a stream.
+- `req.nested_path`, `accepts`, `user_agent`, `referer`, `origin`, `if_none_match`, `content_length`.
+- New module `yawl.protobuf`: read and write Protocol Buffers messages by field number.
+
 ## 1.7.0
 
 - Fixed: a stream or WebSocket handler that panics kept its worker slot; after 48 of them every stream, socket and

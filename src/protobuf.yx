@@ -1,0 +1,210 @@
+// yawl.protobuf: the wire format of Protocol Buffers, to read and answer it without generated code. You say which
+// field is which number, as your `.proto` file does.
+import yawl
+import std.http.server
+
+const DEEPEST_VARINT: Int = 10
+
+/// A message being written.
+pub struct Writer { bytes: String }
+
+pub fn writer() -> Writer { return Writer { bytes: String.new() } }
+
+// a varint holds 64 bits, seven in each byte; a negative number takes all ten
+fn put_varint(out: mut String, value: Int) {
+  var low = value % 128
+  var rest = value / 128
+  if low < 0 {
+    low = low + 128
+    rest = rest - 1
+  }
+  var written = 1
+  while written < DEEPEST_VARINT && (if value < 0 { true } else { rest != 0 }) {
+    out.push_byte(low + 128)
+    low = rest % 128
+    if low < 0 { low = low + 128 }
+    rest = if rest < 0 { (rest - 127) / 128 } else { rest / 128 }
+    written = written + 1
+  }
+  // the tenth byte of a negative number has only the sign bit left
+  out.push_byte(if written == DEEPEST_VARINT { 1 } else { low })
+}
+
+impl Writer {
+  fn key(mut self, field: Int, wire: Int) { put_varint(self.bytes, field * 8 + wire) }
+
+  /// `int32`, `int64`, `uint32`, `uint64` and `enum`.
+  fn int(mut self, field: Int, value: Int) {
+    self.key(field, 0)
+    put_varint(self.bytes, value)
+  }
+
+  /// `sint32` and `sint64` (zigzag), shorter for small negative numbers. Within ±4611686018427387903.
+  fn sint(mut self, field: Int, value: Int) {
+    self.key(field, 0)
+    put_varint(self.bytes, if value >= 0 { value * 2 } else { -value * 2 - 1 })
+  }
+
+  fn flag(mut self, field: Int, value: Bool) { self.int(field, if value { 1 } else { 0 }) }
+
+  /// `string` and `bytes`.
+  fn text(mut self, field: Int, value: view String) {
+    self.key(field, 2)
+    put_varint(self.bytes, value.len())
+    self.bytes.push_str(value)
+  }
+
+  /// A message inside this one.
+  fn message(mut self, field: Int, value: view Writer) { self.text(field, value.bytes) }
+
+  /// What was written.
+  fn encode(view self) -> String { return self.bytes.clone() }
+}
+
+struct Item { field: Int, wire: Int, number: Int, data: String }
+
+/// A message that was read. Of a field given more than once, the plain getters take the last one, as the format
+/// says; fields you do not ask for are ignored.
+pub struct Message { items: List<Item> }
+
+// the number at `at`, which moves past it; None when the bytes end or it takes more than ten
+fn take_varint(data: view String, at: mut Int) -> Option<Int> {
+  var value = 0
+  var scale = 1
+  for i in 0..DEEPEST_VARINT {
+    if at >= data.len() { return None }
+    let b = data.byte(at)
+    at = at + 1
+    if i == 9 {
+      // only the sign bit is left
+      if b > 1 { return None }
+      if b == 1 { value = value - 9223372036854775807 - 1 }
+    } else {
+      value = value + (b % 128) * scale
+      if i < 8 { scale = scale * 128 }
+      if i == 8 { scale = 0 }
+    }
+    if b < 128 { return Some(value) }
+  }
+  return None
+}
+
+/// Reads a message; Err for bytes that are not one, or with more than 10000 fields.
+pub fn decode(data: view String) -> Result<Message, String> {
+  var items = List<Item>.new()
+  var at = 0
+  while at < data.len() {
+    if items.len() >= 10000 { return Err("too many fields") }
+    let key = match take_varint(data, at) { Some(value) => { value } None => { return Err("cut short") } }
+    let field = key / 8
+    let wire = key % 8
+    if field < 1 { return Err("no such field number") }
+    var number = 0
+    var inside = String.new()
+    if wire == 0 {
+      number = match take_varint(data, at) { Some(value) => { value } None => { return Err("cut short") } }
+    } else if wire == 2 {
+      let length = match take_varint(data, at) { Some(value) => { value } None => { return Err("cut short") } }
+      if length < 0 || length > data.len() - at { return Err("cut short") }
+      inside = String.from(data.slice(at, at + length))
+      at = at + length
+    } else if wire == 1 || wire == 5 {
+      let width = if wire == 1 { 8 } else { 4 }
+      if width > data.len() - at { return Err("cut short") }
+      inside = String.from(data.slice(at, at + width))
+      at = at + width
+    } else {
+      return Err("a group or unknown wire type")
+    }
+    items.push(Item { field: field, wire: wire, number: number, data: move inside })
+  }
+  return Ok(Message { items: move items })
+}
+
+impl Message {
+  fn last(view self, field: Int, wire: Int) -> Int {
+    var i = self.items.len() - 1
+    while i >= 0 {
+      if self.items.at(i).field == field && self.items.at(i).wire == wire { return i }
+      i = i - 1
+    }
+    return -1
+  }
+
+  /// An integer or enum field; None when it is not there.
+  fn int(view self, field: Int) -> Option<Int> {
+    let at = self.last(field, 0)
+    if at < 0 { return None }
+    return Some(self.items.at(at).number)
+  }
+
+  fn sint(view self, field: Int) -> Option<Int> {
+    match self.int(field) {
+      Some(v) => {
+        let half = v / 2
+        return Some(if v % 2 == 0 { half } else { -half - 1 })
+      }
+      None => { return None }
+    }
+  }
+
+  fn flag(view self, field: Int) -> Option<Bool> {
+    match self.int(field) {
+      Some(v) => { return Some(v != 0) }
+      None => { return None }
+    }
+  }
+
+  /// A `string` or `bytes` field. It is the bytes as sent: check UTF-8 where you need it.
+  fn text(view self, field: Int) -> Option<String> {
+    let at = self.last(field, 2)
+    if at < 0 { return None }
+    return Some(self.items.at(at).data.clone())
+  }
+
+  /// Every value of a repeated `string`, `bytes` or message field, in order.
+  fn texts(view self, field: Int) -> List<String> {
+    var out = List<String>.new()
+    for i in 0..self.items.len() {
+      if self.items.at(i).field == field && self.items.at(i).wire == 2 { out.push(self.items.at(i).data.clone()) }
+    }
+    return move out
+  }
+
+  /// Every value of a repeated integer field, packed or not.
+  fn ints(view self, field: Int) -> Result<List<Int>, String> {
+    var out = List<Int>.new()
+    for i in 0..self.items.len() {
+      if self.items.at(i).field != field { continue }
+      if self.items.at(i).wire == 0 { out.push(self.items.at(i).number) }
+      if self.items.at(i).wire == 2 {
+        let packed = self.items.at(i).data.clone()
+        var at = 0
+        while at < packed.len() {
+          match take_varint(packed, at) {
+            Some(value) => { out.push(value) }
+            None => { return Err("a packed field is cut short") }
+          }
+        }
+      }
+    }
+    return Ok(move out)
+  }
+}
+
+/// The message a request carries; 415 unless its content type is `application/x-protobuf`,
+/// `application/protobuf` or `application/octet-stream`, 400 for bytes that are not a message.
+pub fn body(req: view yawl.Request) -> Result<Message, yawl.Rejection> {
+  let sent = match req.header("content-type") { Some(value) => { value.to_lower() } None => { String.new() } }
+  if !sent.starts_with("application/x-protobuf") && !sent.starts_with("application/protobuf") && !sent.starts_with("application/octet-stream") {
+    return Err(yawl.reject(415, "Expected a Protocol Buffers body"))
+  }
+  if req.body_file().is_some() { return Err(yawl.reject(413, "request body too large for this route: it was stored in a file")) }
+  match decode(req.body) {
+    Ok(message) => { return Ok(move message) }
+    Err(problem) => { return Err(yawl.reject(400, "Failed to decode the body: {problem}")) }
+  }
+}
+
+/// 200 with the message.
+pub fn response(message: view Writer) -> server.Response { return server.response(200, "application/x-protobuf", message.encode()) }

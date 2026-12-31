@@ -19,3 +19,5 @@
 : Router\.fn adopt\(
 : Source\.fn
 : Sink\.fn
+: Message\.fn last\(
+: Writer\.fn key\(

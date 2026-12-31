@@ -10,6 +10,24 @@ database: fn records(rows: view sqlite.Rows) -> json.Value
 database: fn rejection(problem: view sqlite.Error) -> yawl.Rejection
 database: fn run(connection: mut sqlite.Database, text: view String, args: view sqlite.Args) -> Result<Int, yawl.Rejection>
 database: struct Database
+protobuf: Message.fn flag(view self, field: Int) -> Option<Bool>
+protobuf: Message.fn int(view self, field: Int) -> Option<Int>
+protobuf: Message.fn ints(view self, field: Int) -> Result<List<Int>, String>
+protobuf: Message.fn sint(view self, field: Int) -> Option<Int>
+protobuf: Message.fn text(view self, field: Int) -> Option<String>
+protobuf: Message.fn texts(view self, field: Int) -> List<String>
+protobuf: Writer.fn encode(view self) -> String
+protobuf: Writer.fn flag(mut self, field: Int, value: Bool)
+protobuf: Writer.fn int(mut self, field: Int, value: Int)
+protobuf: Writer.fn message(mut self, field: Int, value: view Writer)
+protobuf: Writer.fn sint(mut self, field: Int, value: Int)
+protobuf: Writer.fn text(mut self, field: Int, value: view String)
+protobuf: fn body(req: view yawl.Request) -> Result<Message, yawl.Rejection>
+protobuf: fn decode(data: view String) -> Result<Message, String>
+protobuf: fn response(message: view Writer) -> server.Response
+protobuf: fn writer() -> Writer
+protobuf: struct Message
+protobuf: struct Writer
 secure: fn serve_tls<S>(site: yawl.App<S>, host: view String, port: Int, certificate: view String, key: view String, limits: view server.Config, stop: view server.Stop) -> Int
 secure: fn serve_tls_listener<S>(listener: view net.TcpListener, site: yawl.App<S>, certificate: view String, key: view String, limits: view server.Config, stop: view server.Stop) -> Result<Bool, String>
 testing: Client.fn cookie_line(view self) -> String
@@ -116,6 +134,7 @@ yawl: Operation.fn returns(self, code: Int, description: view String) -> Operati
 yawl: Operation.fn tag(self, name: view String) -> Operation
 yawl: RateLimit.fn allow(view self) -> Bool
 yawl: RateLimit.fn retry_after(view self) -> Int
+yawl: Request.fn accepts(view self, offered: view List<String>) -> Option<String>
 yawl: Request.fn all_headers(view self) -> List < (String, String) >
 yawl: Request.fn all_params(view self) -> List < (String, String) >
 yawl: Request.fn basic_auth(view self) -> Result < (String, String), Rejection >
@@ -123,12 +142,14 @@ yawl: Request.fn bearer(view self) -> Result<String, Rejection>
 yawl: Request.fn body_file(view self) -> Option<String>
 yawl: Request.fn body_size(view self) -> Int
 yawl: Request.fn check_deadline(view self) -> Result<Bool, Rejection>
+yawl: Request.fn content_length(view self) -> Option<Int>
 yawl: Request.fn content_type(view self) -> String
 yawl: Request.fn cookie(view self, name: view String) -> Option<String>
 yawl: Request.fn expired(view self) -> Bool
 yawl: Request.fn form(view self) -> Result < List < (String, String) >, Rejection >
 yawl: Request.fn header(view self, name: view String) -> Option<String>
 yawl: Request.fn host(view self) -> Option<String>
+yawl: Request.fn if_none_match(view self) -> Option<String>
 yawl: Request.fn in_memory(view self) -> Result<Bool, Rejection>
 yawl: Request.fn json_body(view self) -> Result<json.Value, Rejection>
 yawl: Request.fn json_fields(view self) -> Result < List < (String, String) >, Rejection >
@@ -137,6 +158,8 @@ yawl: Request.fn last_event_id(view self) -> Option<String>
 yawl: Request.fn matched_path(view self) -> String
 yawl: Request.fn multipart(view self) -> Result<List<server.Part>, Rejection>
 yawl: Request.fn multipart_form(view self) -> Result<Multipart, Rejection>
+yawl: Request.fn nested_path(view self) -> String
+yawl: Request.fn origin(view self) -> Option<String>
 yawl: Request.fn param(view self, name: view String) -> Result<String, Rejection>
 yawl: Request.fn param_int(view self, name: view String) -> Result<Int, Rejection>
 yawl: Request.fn private_cookie(view self, name: view String, key: view String) -> Option<String>
@@ -144,6 +167,7 @@ yawl: Request.fn query_all(view self, name: view String) -> List<String>
 yawl: Request.fn query_int(view self, name: view String) -> Result<Option<Int>, Rejection>
 yawl: Request.fn query_param(view self, name: view String) -> Option<String>
 yawl: Request.fn raw(view self) -> server.Request
+yawl: Request.fn referer(view self) -> Option<String>
 yawl: Request.fn remaining_ms(view self) -> Option<Int>
 yawl: Request.fn remote_addr(view self) -> Option<String>
 yawl: Request.fn request_id(view self) -> String
@@ -151,6 +175,12 @@ yawl: Request.fn scheme(view self) -> String
 yawl: Request.fn signed_cookie(view self, name: view String, key: view String) -> Option<String>
 yawl: Request.fn subject(view self) -> Result<String, Rejection>
 yawl: Request.fn target(view self) -> String
+yawl: Request.fn user_agent(view self) -> Option<String>
+yawl: Resource.fn create(self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) -> Resource<S>
+yawl: Resource.fn destroy(self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) -> Resource<S>
+yawl: Resource.fn index(self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) -> Resource<S>
+yawl: Resource.fn show(self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) -> Resource<S>
+yawl: Resource.fn update(self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) -> Resource<S>
 yawl: Router.fn allow_socket_origin(mut self, origin: view String)
 yawl: Router.fn any(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn auto_options(mut self)
@@ -159,14 +189,19 @@ yawl: Router.fn doc(mut self, about: Operation)
 yawl: Router.fn fallback(mut self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn get(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn get_stream(mut self, pattern: view String, handler: shared fn(view S, view Request, mut server.Stream))
+yawl: Router.fn has_routes(view self) -> Bool
 yawl: Router.fn layer(mut self, layer: Layer<S>)
 yawl: Router.fn merge(mut self, other: Router<S>)
 yawl: Router.fn method_not_allowed_fallback(mut self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn nest(mut self, prefix: view String, other: Router<S>)
+yawl: Router.fn on(mut self, methods: view String, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
+yawl: Router.fn on_failed_upgrade(mut self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn patch(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn post(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn put(mut self, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn redirect_trailing_slash(mut self)
+yawl: Router.fn reset_fallback(mut self)
+yawl: Router.fn resource(mut self, prefix: view String, resource: Resource<S>)
 yawl: Router.fn route(mut self, method: view String, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>)
 yawl: Router.fn route_layer(mut self, layer: Layer<S>)
 yawl: Router.fn route_with(mut self, layer: Layer<S>)
@@ -199,6 +234,7 @@ yawl: fn event() -> Event
 yawl: fn fail<E: IntoResponse>(error: E) -> Rejection
 yawl: fn header(answer: mut Response, name: view String, value: view String)
 yawl: fn html(body: view String) -> Response
+yawl: fn internal_error(detail: view String) -> Rejection
 yawl: fn json_lines(values: view List<json.Value>) -> Response
 yawl: fn json_response(value: view json.Value) -> Response
 yawl: fn keep_alive() -> String
@@ -206,6 +242,7 @@ yawl: fn metrics() -> Metrics
 yawl: fn no_content() -> Response
 yawl: fn openapi<S>(table: view Router<S>, title: view String, version: view String) -> json.Value
 yawl: fn operation(summary: view String) -> Operation
+yawl: fn path_to(pattern: view String, values: view List<String>) -> Option<String>
 yawl: fn permanent_redirect(location: view String) -> Response
 yawl: fn pretty_json(value: view json.Value) -> Response
 yawl: fn rate_limit(maximum: Int, duration_ms: Int) -> RateLimit
@@ -215,6 +252,7 @@ yawl: fn reject(code: Int, message: view String) -> Rejection
 yawl: fn reject_json(code: Int, message: view String) -> Rejection
 yawl: fn reject_with(answer: Response) -> Rejection
 yawl: fn rejection_from_errors(errors: validation.Errors) -> Rejection
+yawl: fn resource<S>() -> Resource<S>
 yawl: fn router<S>() -> Router<S>
 yawl: fn secure_headers<S>() -> Stack<S>
 yawl: fn send_file(out: mut server.Stream, req: view Request, path: view String, max_bytes: Int) -> Bool
@@ -229,6 +267,7 @@ yawl: fn set_signed_cookie(answer: mut Response, name: view String, value: view 
 yawl: fn stack<S>() -> Stack<S>
 yawl: fn start_stream(out: mut server.Stream, req: view Request, status: Int, content_type: view String) -> Bool
 yawl: fn status(code: Int, answer: Response) -> Response
+yawl: fn stream_reader(out: mut server.Stream, content_type: view String, source: mut fs.Reader) -> Bool
 yawl: fn temporary_redirect(location: view String) -> Response
 yawl: fn text(body: view String) -> Response
 yawl: struct App
@@ -245,6 +284,7 @@ yawl: struct Operation
 yawl: struct RateLimit
 yawl: struct Rejection
 yawl: struct Request
+yawl: struct Resource
 yawl: struct Router
 yawl: struct Stack
 yawl: trait IntoResponse

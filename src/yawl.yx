@@ -76,6 +76,30 @@ pub fn temporary_redirect(location: view String) -> Response { return redirect_w
 pub fn permanent_redirect(location: view String) -> Response { return redirect_with(308, location) }
 
 /// A download. Quotes, slashes and control characters of `filename` become `_`.
+/// Sends what is left of an open file, or of anything read through a `fs.Reader`, as the body of a stream started
+/// here with `content_type`; false when the client left or the file could not be read.
+pub fn stream_reader(out: mut server.Stream, content_type: view String, source: mut fs.Reader) -> Bool {
+  if !out.start(200, content_type) { return false }
+  var piece = String.new()
+  while true {
+    match source.read_byte() {
+      Ok(next) => {
+        match next {
+          Some(byte) => { piece.push_byte(byte.to_int()) }
+          None => { break }
+        }
+      }
+      Err(_) => { return false }
+    }
+    if piece.len() >= 16384 {
+      if !out.send(piece) { return false }
+      piece = String.new()
+    }
+  }
+  if !piece.is_empty() && !out.send(piece) { return false }
+  return true
+}
+
 pub fn attachment(filename: view String, content_type: view String, body: view String) -> Response {
   var name = String.new()
   for i in 0..filename.len() {
@@ -351,6 +375,45 @@ fn lookup(pairs: view List < (String, String) >, name: view String) -> Option<St
   return None
 }
 
+// the weight (0 to 1000) an `Accept` line gives to `media`: that of the most precise range that covers it
+fn liked(accept: view String, media: view String) -> Int {
+  let slash = media.find("/")
+  let family = if slash > 0 { "{media.slice(0, slash)}/*" } else { String.new() }
+  let ranges = accept.split(",")
+  var precision = 0
+  var weight = 0
+  for i in 0..ranges.len() {
+    let parts = ranges.at(i).split(";")
+    if parts.len() == 0 { continue }
+    let name = String.from(parts.at(0).trim())
+    let exact = if name.eq(media) { 3 } else if name.eq(family) { 2 } else if name.eq("*/*") { 1 } else { 0 }
+    if exact <= precision { continue }
+    precision = exact
+    weight = 1000
+    for k in 1..parts.len() {
+      let parameter = String.from(parts.at(k).trim())
+      if parameter.starts_with("q=") { weight = thousandths(String.from(parameter.slice(2, parameter.len()))) }
+    }
+  }
+  return weight
+}
+
+// "0.8" as 800; 0 for what is not read
+fn thousandths(text: view String) -> Int {
+  if text.is_empty() { return 0 }
+  if text.byte(0) == 49 { return 1000 }
+  if text.byte(0) != 48 { return 0 }
+  var value = 0
+  var scale = 100
+  for i in 2..text.len() {
+    let d = text.byte(i) - 48
+    if d < 0 || d > 9 || scale == 0 { break }
+    value = value + d * scale
+    scale = scale / 10
+  }
+  return value
+}
+
 fn media_type(value: view String) -> String {
   let semi = value.find(";")
   if semi >= 0 { return value.slice(0, semi).trim().to_lower() }
@@ -449,6 +512,48 @@ impl Request {
       None => {}
     }
     return None
+  }
+
+  /// The prefix the route was nested under ("/api/v1"), "" when it was not.
+  fn nested_path(view self) -> String {
+    if !self.extensions.contains("nested_path") { return String.new() }
+    return self.extensions.vals.at(self.extensions.find("nested_path")).clone()
+  }
+
+  fn user_agent(view self) -> Option<String> { return self.header("user-agent") }
+
+  fn referer(view self) -> Option<String> { return self.header("referer") }
+
+  fn origin(view self) -> Option<String> { return self.header("origin") }
+
+  fn if_none_match(view self) -> Option<String> { return self.header("if-none-match") }
+
+  /// The declared length of the body; None without the header or when it is not a number.
+  fn content_length(view self) -> Option<Int> {
+    var n = 0
+    match self.header("content-length") {
+      Some(value) => { if value.parse_int(n) && n >= 0 { return Some(n) } }
+      None => {}
+    }
+    return None
+  }
+
+  /// Of the media types `offered`, the one the `Accept` header likes best ("text/html", "application/json"); the
+  /// first offered when the client says nothing, None when it takes none of them.
+  fn accepts(view self, offered: view List<String>) -> Option<String> {
+    if offered.len() == 0 { return None }
+    let line = match self.header("accept") { Some(value) => { value.to_lower() } None => { return Some(offered.at(0).clone()) } }
+    var best = -1
+    var weight = 0
+    for i in 0..offered.len() {
+      let found = liked(line, offered.at(i).to_lower())
+      if found > weight {
+        best = i
+        weight = found
+      }
+    }
+    if best < 0 { return None }
+    return Some(offered.at(best).clone())
   }
 
   /// The path and query string as the client sent them, still percent-encoded: "/search?q=a%20b".
@@ -1579,7 +1684,7 @@ pub fn secure_headers<S>() -> Stack<S> {
   return stack<S>().with(Layer<S>.SetHeader(String.from("X-Content-Type-Options"), String.from("nosniff"))).with(Layer<S>.SetHeader(String.from("X-Frame-Options"), String.from("DENY"))).with(Layer<S>.SetHeader(String.from("Referrer-Policy"), String.from("no-referrer"))).with(Layer<S>.SetHeader(String.from("Cross-Origin-Opener-Policy"), String.from("same-origin")))
 }
 
-pub struct Entry<S> { method: String, pattern: String, target: Target<S>, layers: List<Int>, doc: Option<Operation> }
+pub struct Entry<S> { method: String, pattern: String, target: Target<S>, layers: List<Int>, doc: Option<Operation>, under: String }
 
 pub struct Router<S> {
   entries: List<Entry<S>>,
@@ -1589,6 +1694,8 @@ pub struct Router<S> {
   fallbacks: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
   /// what answers a known path asked with a method it does not have
   refusals: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
+  /// what answers a WebSocket route asked without asking for a socket
+  unupgraded: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
   /// extra origins for the WebSocket routes
   origins: List<String>,
   /// a routed path that is not written in its canonical form is redirected (308)
@@ -1599,9 +1706,105 @@ pub struct Router<S> {
   proxies: List<Network>,
 }
 
+/// The handlers of a collection for `Router.resource`; each one is optional.
+pub struct Resource<S> {
+  listing: Option<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
+  making: Option<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
+  showing: Option<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
+  changing: Option<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
+  removing: Option<shared fn(view S, mut Request) -> Result<Response, Rejection>>,
+}
+
+pub fn resource<S>() -> Resource<S> {
+  return Resource<S> { listing: None, making: None, showing: None, changing: None, removing: None }
+}
+
+impl < S > Resource<S> {
+  fn index(self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) -> Resource<S> {
+    var out = move self
+    out.listing = Some(move handler)
+    return move out
+  }
+
+  fn create(self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) -> Resource<S> {
+    var out = move self
+    out.making = Some(move handler)
+    return move out
+  }
+
+  fn show(self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) -> Resource<S> {
+    var out = move self
+    out.showing = Some(move handler)
+    return move out
+  }
+
+  fn update(self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) -> Resource<S> {
+    var out = move self
+    out.changing = Some(move handler)
+    return move out
+  }
+
+  fn destroy(self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) -> Resource<S> {
+    var out = move self
+    out.removing = Some(move handler)
+    return move out
+  }
+}
+
+/// The path of a route with its `:name` and `*name` segments filled with `values`, in order, percent-encoded (a
+/// `*name` keeps the slashes of its value). None when there are more or fewer values than segments, when one is
+/// empty, or when it is `.` or `..`.
+pub fn path_to(pattern: view String, values: view List<String>) -> Option<String> {
+  let parts = pattern.split("/")
+  var out = String.new()
+  var used = 0
+  for i in 0..parts.len() {
+    let part = String.from(parts.at(i))
+    if i > 0 { out.push_str("/") }
+    if !part.starts_with(":") && !part.starts_with("*") {
+      out.push_str(part)
+      continue
+    }
+    if used >= values.len() || values.at(used).is_empty() { return None }
+    let rest = part.starts_with("*")
+    let pieces = values.at(used).split("/")
+    for k in 0..pieces.len() {
+      let piece = String.from(pieces.at(k))
+      if piece.eq(".") || piece.eq("..") || (rest && piece.is_empty()) { return None }
+    }
+    out.push_str(percent(values.at(used), rest))
+    used = used + 1
+  }
+  if used != values.len() { return None }
+  return Some(move out)
+}
+
+fn percent(value: view String, keep_slash: Bool) -> String {
+  let digits = String.from("0123456789ABCDEF")
+  var out = String.new()
+  for i in 0..value.len() {
+    let b = value.byte(i)
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95 || b == 126 || (keep_slash && b == 47) {
+      out.push_byte(b)
+    } else {
+      out.push_byte(37)
+      out.push_byte(digits.byte(b / 16))
+      out.push_byte(digits.byte(b % 16))
+    }
+  }
+  return move out
+}
+
+/// A 500 that tells the client nothing: `detail` goes to the output of the program, for whoever runs it.
+pub fn internal_error(detail: view String) -> Rejection {
+  print("yawl: internal error: {detail}")
+  return reject(500, "internal server error")
+}
+
 pub fn router<S>() -> Router<S> {
   return Router<S> {
     origins: List<String>.new(),
+    unupgraded: List<shared fn(view S, mut Request) -> Result<Response, Rejection>>.new(),
     slash: false,
     options: false,
     proxies: List<Network>.new(),
@@ -1621,7 +1824,7 @@ fn joined(prefix: view String, pattern: view String) -> String {
 
 impl < S > Router<S> {
   fn add(mut self, method: view String, pattern: view String, target: Target<S>) {
-    self.entries.push(Entry<S> { method: method.clone(), pattern: pattern.clone(), target: move target, layers: List<Int>.new(), doc: None })
+    self.entries.push(Entry<S> { method: method.clone(), pattern: pattern.clone(), target: move target, layers: List<Int>.new(), doc: None, under: String.new() })
   }
 
   /// A pattern is a path with `:name` segments and, last, `*name` for the rest.
@@ -1648,6 +1851,11 @@ impl < S > Router<S> {
   /// trust it too.
   fn ws(mut self, pattern: view String, handler: shared fn(view S, view Request, mut websocket.Socket)) {
     self.add("GET", pattern, Target<S>.Socket(move handler))
+  }
+
+  /// What answers a WebSocket route asked without asking for a socket, instead of the 426.
+  fn on_failed_upgrade(mut self, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
+    self.unupgraded.push(move handler)
   }
 
   /// Another origin (`https://app.example.org`) whose pages may open the WebSocket routes.
@@ -1677,6 +1885,41 @@ impl < S > Router<S> {
     self.add("PUT", pattern, Target<S>.Alias(first))
     self.add("PATCH", pattern, Target<S>.Alias(first))
     self.add("DELETE", pattern, Target<S>.Alias(first))
+  }
+
+  /// One handler for the methods of `methods`, a list such as "GET,DELETE" or "PUT,PATCH"; `req.method` says which.
+  fn on(mut self, methods: view String, pattern: view String, handler: shared fn(view S, mut Request) -> Result<Response, Rejection>) {
+    let names = methods.split(",")
+    var first = -1
+    for i in 0..names.len() {
+      let name = String.from(names.at(i).trim())
+      if name.is_empty() { continue }
+      if first < 0 {
+        self.route(name, pattern, handler.clone())
+        first = self.entries.len() - 1
+      } else {
+        self.add(name, pattern, Target<S>.Alias(first))
+      }
+    }
+  }
+
+  /// The routes of a collection at once: `GET prefix` (index), `POST prefix` (create), `GET prefix/:id` (show),
+  /// `PUT` and `PATCH prefix/:id` (update) and `DELETE prefix/:id` (destroy), those the `resource` has.
+  fn resource(mut self, prefix: view String, resource: Resource<S>) {
+    let one = joined(prefix, "/:id")
+    match resource.listing { Some(handler) => { self.get(prefix, handler.clone()) } None => {} }
+    match resource.making { Some(handler) => { self.post(prefix, handler.clone()) } None => {} }
+    match resource.showing { Some(handler) => { self.get(one, handler.clone()) } None => {} }
+    match resource.changing { Some(handler) => { self.on("PUT,PATCH", one, handler.clone()) } None => {} }
+    match resource.removing { Some(handler) => { self.delete(one, handler.clone()) } None => {} }
+  }
+
+  /// Whether any route was added.
+  fn has_routes(view self) -> Bool { return self.entries.len() > 0 }
+
+  /// Forgets the fallbacks added so far, so that the router answers 404 again (or takes another one).
+  fn reset_fallback(mut self) {
+    while self.fallbacks.len() > 0 { let old = self.fallbacks.remove(0) }
   }
 
   /// What answers a path that exists, asked with another method (405 and empty without one). `Allow` is added.
@@ -1835,6 +2078,8 @@ impl < S > Router<S> {
       }
       let pattern = joined(under, entry.pattern)
       entry.pattern = move pattern
+      let inner = "{under}{entry.under}"
+      entry.under = move inner
       for i in 0..entry.layers.len() { entry.layers.set(i, entry.layers.at(i) + offset) }
       self.entries.push(move entry)
     }
@@ -1846,6 +2091,10 @@ impl < S > Router<S> {
     for i in 0..other.proxies.len() { self.proxies.push(other.proxies.at(i).clone()) }
     if other.slash { self.slash = true }
     if other.options { self.options = true }
+    while other.unupgraded.len() > 0 {
+      let handler = other.unupgraded.remove(0)
+      self.unupgraded.push(move handler)
+    }
     while other.refusals.len() > 0 {
       let handler = other.refusals.remove(0)
       self.refusals.push(move handler)
@@ -2009,6 +2258,7 @@ fn arrive<S>(table: view Router<S>, state: view S, req: mut Request, entry: Int)
         if allowed_socket(table, req) { return server.empty(101) }
         return server.text(403, "origin not allowed")
       }
+      if table.unupgraded.len() > 0 { return answered(table.unupgraded.at(0)(state, req)) }
       var answer = server.text(426, "this is a WebSocket endpoint")
       server.add_header(answer, "Upgrade", "websocket")
       return move answer
@@ -2752,6 +3002,10 @@ fn set_match(req: mut Request, found: view server.Match, pattern: view String) {
   req.matched = pattern.clone()
 }
 
+fn note_nesting(req: mut Request, under: view String) {
+  if !under.is_empty() { req.extensions.insert(String.from("nested_path"), under.clone()) }
+}
+
 // the layers of a route in the order they run
 fn outermost_first(layers: view List<Int>) -> List<Int> {
   var chain = List<Int>.new()
@@ -3171,6 +3425,7 @@ impl < S > server.Handler for App<S> {
         }
         var req = self.received(raw, move query)
         set_match(req, found, self.table.get().entries.at(found.id).pattern)
+        note_nesting(req, self.table.get().entries.at(found.id).under)
         if !allowed_socket(self.table.get(), req) { return false }
         // anything but 101 is answered again by `handle`, with the refusal of the layer
         let answer = self.run(req, found.id)
@@ -3189,6 +3444,7 @@ impl < S > server.Handler for App<S> {
       Found(found) => {
         var req = self.received(raw, move query)
         set_match(req, found, self.table.get().entries.at(found.id).pattern)
+        note_nesting(req, self.table.get().entries.at(found.id).under)
         if !self.identify(req, found.id) { return }
         match self.table.get().entries.at(found.id).target {
           Socket(handler) => {
@@ -3235,6 +3491,7 @@ impl < S > server.Handler for App<S> {
         let entry = self.table.get().entries.at(found.id)
         var req = self.received(raw, move query)
         set_match(req, found, entry.pattern)
+        note_nesting(req, entry.under)
         match entry.target {
           Stream(handler) => {
             if !self.enter(req, found.id, out) { return }
@@ -3292,6 +3549,7 @@ impl < S > server.Handler for App<S> {
           }
         }
         set_match(req, found, self.table.get().entries.at(found.id).pattern)
+        note_nesting(req, self.table.get().entries.at(found.id).under)
         return self.run(req, found.id)
       }
       NotFound => { return self.run(req, -1) }

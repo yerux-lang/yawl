@@ -1,0 +1,181 @@
+// Resources, several methods, nesting, built paths, negotiated types, failed upgrades and Protocol Buffers.
+import testing
+import yawl
+import protobuf
+import std.websocket
+import std.http.server
+import std.fs
+
+struct Site {}
+
+derive Clone for Site
+
+fn say(text: view String) -> Result<yawl.Response, yawl.Rejection> { return Ok(yawl.text(text)) }
+
+fn users() -> yawl.Resource<Site> {
+  return yawl.resource<Site>().index(|site: view Site, req: mut yawl.Request| say("index")).create(|site: view Site, req: mut yawl.Request| say("create")).show(|site: view Site, req: mut yawl.Request| say(req.param("id")?)).update(|site: view Site, req: mut yawl.Request| say(req.method)).destroy(|site: view Site, req: mut yawl.Request| say("gone"))
+}
+
+fn types(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  var offered = List<String>.new()
+  offered.push(String.from("text/html"))
+  offered.push(String.from("application/json"))
+  match req.accepts(offered) {
+    Some(chosen) => { return say(chosen) }
+    None => { return Err(yawl.reject(406, "none")) }
+  }
+}
+
+fn proto(site: view Site, req: mut yawl.Request) -> Result<yawl.Response, yawl.Rejection> {
+  let message = protobuf.body(req)?
+  var out = protobuf.writer()
+  out.text(1, message.text(2).unwrap_or(String.new()))
+  out.int(2, message.int(1).unwrap_or(0))
+  return Ok(protobuf.response(out))
+}
+
+fn site() -> yawl.App<Site> {
+  var api = yawl.router<Site>()
+  assert(!api.has_routes())
+  api.resource("/users", users())
+  api.on("GET, DELETE", "/both", |site: view Site, req: mut yawl.Request| say("{req.method} under {req.nested_path()}"))
+  assert(api.has_routes())
+  var routes = yawl.router<Site>()
+  routes.nest("/api", move api)
+  routes.get("/types", types)
+  routes.get("/boom", |site: view Site, req: mut yawl.Request| Err(yawl.internal_error("the disk is full")))
+  routes.get("/top", |site: view Site, req: mut yawl.Request| say("[{req.nested_path()}]"))
+  routes.ws("/socket", |site: view Site, req: view yawl.Request, socket: mut websocket.Socket| {})
+  routes.on_failed_upgrade(|site: view Site, req: mut yawl.Request| Ok(yawl.status(400, yawl.text("open a socket"))))
+  routes.fallback(|site: view Site, req: mut yawl.Request| say("fallback"))
+  routes.reset_fallback()
+  routes.post("/proto", proto)
+  routes.get_stream("/file", |site: view Site, req: view yawl.Request, out: mut server.Stream| {
+    match fs.open_reader("/tmp/yawl-round4-file") {
+      Ok(found) => {
+        var source = move found
+        let sent = yawl.stream_reader(out, "application/octet-stream", source)
+      }
+      Err(_) => {}
+    }
+  })
+  return yawl.app(Site {}, move routes)
+}
+
+fn ask(method: view String, path: view String, accept: view String) -> (Int, String) {
+  let client = testing.client(site())
+  var headers = List<String>.new()
+  if !accept.is_empty() { headers.push("Accept: {accept}") }
+  let answer = client.send(method, path, headers, "")
+  return (answer.status, answer.body.clone())
+}
+
+fn check(method: view String, path: view String, status: Int, body: view String) {
+  let got = ask(method, path, "")
+  if got.0 != status || !got.1.eq(body) { print("{method} {path}: {got.0} {got.1}") }
+  assert(got.0 == status && got.1.eq(body))
+}
+
+test "a resource gives the routes of a collection" {
+  check("GET", "/api/users", 200, "index")
+  check("POST", "/api/users", 200, "create")
+  check("GET", "/api/users/7", 200, "7")
+  check("PUT", "/api/users/7", 200, "PUT")
+  check("PATCH", "/api/users/7", 200, "PATCH")
+  check("DELETE", "/api/users/7", 200, "gone")
+  assert(ask("POST", "/api/users/7", "").0 == 405)
+}
+
+test "several methods, the nesting prefix and a reset fallback" {
+  check("DELETE", "/api/both", 200, "DELETE under /api")
+  check("GET", "/top", 200, "[]")
+  assert(ask("GET", "/nothing", "").0 == 404)
+  check("GET", "/boom", 500, "internal server error")
+  check("GET", "/socket", 400, "open a socket")
+}
+
+test "the type the client likes best is chosen" {
+  assert(ask("GET", "/types", "").1.eq("text/html"))
+  assert(ask("GET", "/types", "text/*;q=0.5, application/json").1.eq("application/json"))
+  assert(ask("GET", "/types", "*/*;q=0.1, text/html;q=0").1.eq("application/json"))
+  assert(ask("GET", "/types", "image/png").0 == 406)
+}
+
+fn one(value: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push(value.clone())
+  return move out
+}
+
+test "paths are built from their values" {
+  assert(yawl.path_to("/users/:id", one("a b/?")).unwrap().eq("/users/a%20b%2F%3F"))
+  assert(yawl.path_to("/files/*path", one("x/y z")).unwrap().eq("/files/x/y%20z"))
+  assert(yawl.path_to("/users/:id", one("..")).is_none())
+  assert(yawl.path_to("/users/:id", one("")).is_none())
+  assert(yawl.path_to("/users", one("1")).is_none())
+  assert(yawl.path_to("/users/:id", List<String>.new()).is_none())
+}
+
+fn hex(data: view String) -> String {
+  let digits = String.from("0123456789abcdef")
+  var out = String.new()
+  for i in 0..data.len() {
+    out.push_byte(digits.byte(data.byte(i) / 16))
+    out.push_byte(digits.byte(data.byte(i) % 16))
+  }
+  return move out
+}
+
+test "protocol buffers as the format defines them" {
+  var out = protobuf.writer()
+  out.int(1, 150)
+  out.text(2, "testing")
+  assert(hex(out.encode()).eq("089601120774657374696e67"))
+  var low = protobuf.writer()
+  low.int(1, -2)
+  low.sint(2, -2)
+  assert(hex(low.encode()).eq("08feffffffffffffffff011003"))
+  let back = protobuf.decode(low.encode()).unwrap()
+  assert(back.int(1).unwrap() == -2 && back.sint(2).unwrap() == -2)
+  var edge = protobuf.writer()
+  edge.int(1, 9223372036854775807)
+  edge.int(2, -9223372036854775807 - 1)
+  let read = protobuf.decode(edge.encode()).unwrap()
+  assert(read.int(1).unwrap() == 9223372036854775807)
+  assert(read.int(2).unwrap() == -9223372036854775807 - 1)
+  assert(protobuf.decode("\n").is_err())
+  assert(protobuf.decode("\r").is_err())
+  var outer = protobuf.writer()
+  outer.message(3, out)
+  outer.text(4, "a")
+  outer.text(4, "b")
+  let nested = protobuf.decode(outer.encode()).unwrap()
+  assert(protobuf.decode(nested.text(3).unwrap()).unwrap().int(1).unwrap() == 150)
+  assert(nested.texts(4).len() == 2 && nested.int(9).is_none())
+}
+
+test "a protobuf body is answered in kind, anything else refused" {
+  let client = testing.client(site())
+  var request = protobuf.writer()
+  request.int(1, 7)
+  request.text(2, "hi")
+  var headers = List<String>.new()
+  headers.push(String.from("Content-Type: application/x-protobuf"))
+  let answer = client.send("POST", "/proto", headers, request.encode())
+  assert(answer.status == 200)
+  assert(protobuf.decode(answer.body).unwrap().int(2).unwrap() == 7)
+  assert(client.send("POST", "/proto", List<String>.new(), "x").status == 415)
+}
+
+test "a reader is sent in pieces" {
+  var content = String.new()
+  for i in 0..3000 { content.push_str("0123456789") }
+  match fs.write("/tmp/yawl-round4-file", content) {
+    Ok(_) => {}
+    Err(_) => { assert(false) }
+  }
+  let client = testing.client(site())
+  let answer = client.get("/file")
+  assert(answer.status == 200)
+  assert(answer.body.len() >= 30000)
+}
